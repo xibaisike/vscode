@@ -1,0 +1,20 @@
+{
+  "name": "vscode-server-build",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "install-vendored": "node src/install.ts",
+    "build-extensions": "node src/extensions.ts",
+    "bundle": "node src/bundle.ts",
+    "package": "node src/package.ts",
+    "build": "node src/install.ts && node src/extensions.ts && node src/bundle.ts --profile production && node src/package.ts"
+  },
+  "dependencies": {
+    "esbuild": "0.27.2",
+    "minimatch": "^10.0.3"
+  }
+}
