@@ -1,0 +1,4 @@
+[submodule "deps/vscode"]
+	path = deps/vscode
+	url = https://github.com/microsoft/vscode.git
+	branch = tag/1.150.0
