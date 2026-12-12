@@ -36,18 +36,27 @@ export const galleryAndTelemetryKeys = [
 	'telemetryEndpointUrl',
 ];
 
+/** Declarations of built-in extensions that the marketplace serves. */
+export const marketplaceBuiltInExtensionKeys = [
+	'builtInExtensions',
+	'webBuiltInExtensions',
+];
+
 export function readUpstreamProduct(): Record<string, unknown> {
 	return JSON.parse(fs.readFileSync(path.join(vscodeRoot, 'product.json'), 'utf8'));
 }
 
 /**
  * The product configuration embedded in the bundles and shipped in the artifact: the vendored
- * source's configuration with this project's identity, without gallery or telemetry settings, and
- * stamped with the build identity.
+ * source's configuration with this project's identity, without gallery or telemetry settings,
+ * without marketplace built-in extension declarations, and stamped with the build identity.
  */
 export function buildProductConfiguration(identity: BuildIdentity): Record<string, unknown> {
 	const product: Record<string, unknown> = { ...readUpstreamProduct(), ...productIdentity };
 	for (const key of galleryAndTelemetryKeys) {
+		delete product[key];
+	}
+	for (const key of marketplaceBuiltInExtensionKeys) {
 		delete product[key];
 	}
 	// The server-and-web build serves the workbench itself and has no web endpoint.
@@ -55,6 +64,7 @@ export function buildProductConfiguration(identity: BuildIdentity): Record<strin
 
 	const configuration = { ...product, version: identity.version, commit: identity.commit, date: identity.date };
 	assertNoGalleryOrTelemetry(configuration);
+	assertNoMarketplaceBuiltInExtensions(configuration);
 	return configuration;
 }
 
@@ -62,5 +72,12 @@ export function assertNoGalleryOrTelemetry(product: Record<string, unknown>): vo
 	const present = galleryAndTelemetryKeys.filter(key => key in product);
 	if (present.length > 0) {
 		throw new Error(`The product configuration carries gallery or telemetry settings: ${present.join(', ')}`);
+	}
+}
+
+export function assertNoMarketplaceBuiltInExtensions(product: Record<string, unknown>): void {
+	const present = marketplaceBuiltInExtensionKeys.filter(key => key in product);
+	if (present.length > 0) {
+		throw new Error(`The product configuration declares marketplace built-in extensions: ${present.join(', ')}`);
 	}
 }

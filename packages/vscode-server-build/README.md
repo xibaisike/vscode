@@ -9,7 +9,7 @@ Builds a self-contained VS Code server for linux-x64 from the vendored VS Code s
   refuses to run on another version unless `VSCODE_SERVER_BUILD_ALLOW_NODE_MISMATCH=1` is set.
 - pnpm. The vendored workspace pins its own version through `packageManager`, which pnpm switches
   to on its own.
-- Network access, for the vendored install and for the marketplace built-in extensions.
+- Network access, for the vendored install.
 - A C/C++ toolchain and the system libraries the vendored native modules compile against. On
   Debian and Ubuntu the install fails without `pkg-config`, `libx11-dev`, `libxkbfile-dev` and
   `libkrb5-dev`:
@@ -53,6 +53,10 @@ The artifact is written to `.build/vscode-server-linux-x64` and holds the bundle
 built-in extensions under `extensions/`, the runtime dependencies under `node_modules/`, the
 metadata, and the launchers under `bin/`. Packaging only supports linux-x64: passing another
 `--platform` or `--arch` reports the supported target.
+
+The build packages every local built-in extension of the vendored source except the test-only ones
+and `copilot`, and downloads no marketplace built-in extension, so the artifact ships neither the
+marketplace extensions nor copilot. Extensions can still be installed from files.
 
 The launchers run on the Node.js of the system and refuse to start on another major version:
 

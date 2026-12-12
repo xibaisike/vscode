@@ -25,8 +25,6 @@ export function readExcludedExtensions(): string[] {
 export function readLocalExtensions(): string[] {
 	const extensionsRoot = path.join(vscodeRoot, 'extensions');
 	const excluded = new Set(readExcludedExtensions());
-	// The copilot extension is built by `compile-copilot-extension-build`, which this build runs.
-	excluded.delete('copilot');
 	return fs.readdirSync(extensionsRoot, { withFileTypes: true })
 		.filter(entry => entry.isDirectory() && fs.existsSync(path.join(extensionsRoot, entry.name, 'package.json')))
 		.map(entry => entry.name)
