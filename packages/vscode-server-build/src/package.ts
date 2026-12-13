@@ -8,7 +8,7 @@ import { readBootstrapEntryPoints } from './lib/entries.ts';
 import { readBuildIdentity } from './lib/identity.ts';
 import { renderBrowserLauncher, renderCliLauncher, renderServerLauncher } from './lib/launchers.ts';
 import { readLocalExtensions } from './lib/localExtensions.ts';
-import { assertNoGalleryOrTelemetry, buildProductConfiguration } from './lib/product.ts';
+import { assertNoGalleryOrTelemetry, assertNoMarketplaceBuiltInExtensions, buildProductConfiguration } from './lib/product.ts';
 import { profiles } from './lib/profiles.ts';
 import { importUpstream } from './lib/upstream.ts';
 
@@ -124,14 +124,9 @@ function copyBundles(bundleDir: string, destination: string): void {
 	});
 }
 
-function copyExtensions(destination: string, platform: string, product: Record<string, unknown>): void {
-	const builtInExtensions = (product['builtInExtensions'] ?? []) as { name: string; platforms?: string[]; clientOnly?: boolean }[];
-	const marketplaceExtensions = builtInExtensions
-		.filter(entry => !entry.platforms || new Set(entry.platforms).has(platform))
-		.filter(entry => !entry.clientOnly)
-		.map(entry => entry.name);
-
-	for (const name of [...readLocalExtensions(), ...marketplaceExtensions]) {
+function copyExtensions(destination: string): void {
+	const localExtensions = readLocalExtensions();
+	for (const name of localExtensions) {
 		const source = path.join(extensionsBuildDir, name);
 		if (!fs.existsSync(path.join(source, 'package.json'))) {
 			throw new Error(`Missing built-in extension ${name} in ${extensionsBuildDir}. Run "pnpm --filter vscode-server-build run build-extensions" first.`);
@@ -152,7 +147,7 @@ function copyExtensions(destination: string, platform: string, product: Record<s
 		});
 	}
 
-	console.log(`[package] ${readLocalExtensions().length} local and ${marketplaceExtensions.length} marketplace built-in extensions`);
+	console.log(`[package] ${localExtensions.length} local built-in extensions`);
 }
 
 async function copyDependencies(destination: string, platform: string, arch: string): Promise<(artifactPath: string) => boolean> {
@@ -320,6 +315,7 @@ function assertArtifactIsComplete(destination: string, launchers: readonly strin
 
 	const packagedProduct = JSON.parse(fs.readFileSync(path.join(destination, 'product.json'), 'utf8')) as Record<string, unknown>;
 	assertNoGalleryOrTelemetry(packagedProduct);
+	assertNoMarketplaceBuiltInExtensions(packagedProduct);
 	for (const key of ['version', 'commit', 'date', 'nlsMetadataHash']) {
 		if (!packagedProduct[key]) {
 			throw new Error(`The packaged product configuration has no ${key}.`);
@@ -349,7 +345,7 @@ async function main(): Promise<void> {
 	const { computeNLSMetadataHash } = await importUpstream<{ computeNLSMetadataHash(nlsMetadataPath: string, commit: string | undefined): string }>('lib/nlsMetadata.ts');
 
 	copyBundles(bundleDir, destination);
-	copyExtensions(destination, platform, product);
+	copyExtensions(destination);
 	const keeps = await copyDependencies(destination, platform, arch);
 
 	const remotePackageJson = JSON.parse(fs.readFileSync(path.join(remoteDir, 'package.json'), 'utf8')) as Record<string, unknown>;

@@ -1,0 +1,615 @@
+name: npm-publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, for example 1.151.0-rustty.1
+        required: true
+        type: string
+      tag:
+        description: Dist-tag to publish under
+        required: false
+        default: latest
+        type: string
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_NAME: '@rustty/vscode-server-worker'
+  DISTRIBUTION: packages/vscode-server-build/.build/vscode-server-linux-x64
+  BUNDLE_MANIFEST: packages/vscode-server-build/.build/out-vscode-server-web-min.json
+
+jobs:
+  publish:
+    name: publish @rustty/vscode-server-worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Refuse to run outside the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::This workflow publishes from ${DEFAULT_BRANCH} only, not ${GITHUB_REF}."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # The vendored workspace pins pnpm through `packageManager` and switches to it on its own,
+      # so this version only has to run the root workspace of this repository.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+
+      # Reads deps/vscode/.nvmrc, which only exists once the submodule is checked out.
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: deps/vscode/.nvmrc
+
+      - name: Check the inputs and the registry
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NPM_TOKEN}" ]; then
+            echo "::error::The NPM_TOKEN secret is missing."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/preflight.cjs" <<'EOF'
+          const { execFileSync } = require('node:child_process');
+
+          const packageName = process.env.PACKAGE_NAME;
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+
+          const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+          const match = semver.exec(version ?? '');
+          if (!match) {
+            console.error(`::error::"${version}" is not a valid semantic version.`);
+            process.exit(1);
+          }
+          if (match[4] !== undefined && tag === 'latest') {
+            console.error(`::error::The prerelease ${version} cannot be published under the latest dist-tag.`);
+            process.exit(1);
+          }
+
+          let versions = [];
+          try {
+            const parsed = JSON.parse(execFileSync('npm', ['view', packageName, 'versions', '--json'], {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+            }));
+            versions = Array.isArray(parsed) ? parsed : [parsed];
+          } catch (error) {
+            const stderr = String(error.stderr ?? '');
+            if (!/\bE404\b/.test(stderr)) {
+              console.error(`::error::Could not read ${packageName} from the registry: ${stderr.trim()}`);
+              process.exit(1);
+            }
+          }
+          if (versions.includes(version)) {
+            console.error(`::error::${packageName}@${version} is already published.`);
+            process.exit(1);
+          }
+
+          console.log(`[preflight] ${packageName}@${version} is free, dist-tag ${tag}`);
+          EOF
+          node "$RUNNER_TEMP/preflight.cjs"
+
+      - name: Install the system libraries the native modules compile against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxkbfile-dev libkrb5-dev
+
+      - name: Install the build package
+        run: pnpm install --frozen-lockfile
+
+      - name: Install the vendored source
+        run: pnpm --filter vscode-server-build run install-vendored
+
+      - name: Build the built-in extensions
+        run: pnpm --filter vscode-server-build run build-extensions
+
+      - name: Bundle
+        run: pnpm --filter vscode-server-build run bundle --profile production
+
+      - name: Package
+        run: pnpm --filter vscode-server-build run package
+
+      - name: Write the publish manifest
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/publish-manifest.cjs" <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const distribution = process.env.DISTRIBUTION;
+          const packageName = process.env.PACKAGE_NAME;
+          const version = process.env.VERSION;
+
+          function listPackages(tree, strict) {
+            const packages = [];
+            for (const entry of fs.readdirSync(tree, { withFileTypes: true })) {
+              if (!entry.isDirectory()) {
+                continue;
+              }
+              const folder = path.join(tree, entry.name);
+              const candidates = entry.name.startsWith('@')
+                ? fs.readdirSync(folder, { withFileTypes: true }).filter(candidate => candidate.isDirectory()).map(candidate => path.join(folder, candidate.name))
+                : [folder];
+              for (const candidate of candidates) {
+                const manifestPath = path.join(candidate, 'package.json');
+                if (!fs.existsSync(manifestPath)) {
+                  if (strict) {
+                    throw new Error(`Missing ${manifestPath}.`);
+                  }
+                  continue;
+                }
+                const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+                const expected = path.relative(tree, candidate).split(path.sep).join('/');
+                if (manifest.name !== expected) {
+                  throw new Error(`${candidate} declares the name ${manifest.name}, expected ${expected}.`);
+                }
+                if (!manifest.version) {
+                  throw new Error(`${manifest.name} declares no version.`);
+                }
+                packages.push({ name: manifest.name, version: manifest.version });
+              }
+            }
+            return packages;
+          }
+
+          function nestedPackages(folder, prefix = '', found = []) {
+            for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+              if (!entry.isDirectory()) {
+                continue;
+              }
+              const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+              const full = path.join(folder, entry.name);
+              if (entry.name === 'node_modules' && relative !== 'node_modules' && relative !== 'extensions/node_modules') {
+                found.push(...listPackages(full, false));
+              }
+              nestedPackages(full, relative, found);
+            }
+            return found;
+          }
+
+          const runtimeTree = path.join(distribution, 'node_modules');
+          if (!fs.existsSync(runtimeTree)) {
+            throw new Error(`Missing ${runtimeTree}.`);
+          }
+          const sharedTree = path.join(distribution, 'extensions', 'node_modules');
+          const runtime = listPackages(runtimeTree, true);
+          const shared = fs.existsSync(sharedTree) ? listPackages(sharedTree, true) : [];
+
+          const dependencies = new Map();
+          for (const { name, version: packageVersion } of [...runtime, ...shared]) {
+            const declared = dependencies.get(name);
+            if (declared && declared !== packageVersion) {
+              throw new Error(`${name} is ${declared} in one dependency tree and ${packageVersion} in another.`);
+            }
+            dependencies.set(name, packageVersion);
+          }
+
+          const manifestPath = path.join(distribution, 'package.json');
+          const packaged = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          const manifest = { ...packaged };
+
+          delete manifest.private;
+          delete manifest.packageManager;
+          delete manifest.optionalDependencies;
+          delete manifest.peerDependencies;
+          delete manifest.bundleDependencies;
+
+          manifest.name = packageName;
+          manifest.version = version;
+          manifest.os = ['linux'];
+          manifest.cpu = ['x64'];
+          manifest.engines = { ...manifest.engines, node: '24.x' };
+          manifest.bin = { 'vscode-server': 'bin/vscode-server' };
+          manifest.dependencies = Object.fromEntries([...dependencies].sort(([left], [right]) => left.localeCompare(right)));
+
+          fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, undefined, '\t')}\n`);
+
+          const written = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          const failures = [];
+          const managed = new Set(['name', 'version', 'private', 'packageManager', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'os', 'cpu', 'engines', 'bin', 'dependencies']);
+
+          if (written.name !== packageName) { failures.push(`name is ${written.name}`); }
+          if (written.version !== version) { failures.push(`version is ${written.version}`); }
+          if (written.type !== 'module') { failures.push(`type is ${written.type}`); }
+          if (JSON.stringify(written.os) !== JSON.stringify(['linux'])) { failures.push(`os is ${JSON.stringify(written.os)}`); }
+          if (JSON.stringify(written.cpu) !== JSON.stringify(['x64'])) { failures.push(`cpu is ${JSON.stringify(written.cpu)}`); }
+          if (written.engines?.node !== '24.x') { failures.push(`engines.node is ${written.engines?.node}`); }
+          if (written.bin?.['vscode-server'] !== 'bin/vscode-server') { failures.push(`bin is ${JSON.stringify(written.bin)}`); }
+          for (const field of ['private', 'packageManager', 'optionalDependencies', 'peerDependencies', 'bundleDependencies']) {
+            if (field in written) { failures.push(`${field} is still declared`); }
+          }
+          for (const [key, value] of Object.entries(packaged)) {
+            if (!managed.has(key) && JSON.stringify(written[key]) !== JSON.stringify(value)) {
+              failures.push(`packaged field ${key} changed`);
+            }
+          }
+          for (const key of Object.keys(written)) {
+            if (!managed.has(key) && !(key in packaged)) {
+              failures.push(`unexpected field ${key}`);
+            }
+          }
+          if (JSON.stringify(written.dependencies) !== JSON.stringify(manifest.dependencies)) {
+            failures.push('dependencies do not match the generated set');
+          }
+
+          const leftToNpm = nestedPackages(distribution)
+            .filter(({ name, version: packageVersion }) => dependencies.get(name) !== packageVersion);
+
+          if (failures.length > 0) {
+            console.error(`::error::The publish manifest is wrong:\n  ${failures.join('\n  ')}`);
+            process.exit(1);
+          }
+
+          console.log(`[manifest] ${runtime.length} runtime packages, ${shared.length} shared extension packages`);
+          console.log(`[manifest] ${leftToNpm.length} nested packages left to npm: ${leftToNpm.map(({ name, version: packageVersion }) => `${name}@${packageVersion}`).sort().join(', ') || 'none'}`);
+          EOF
+          node "$RUNNER_TEMP/publish-manifest.cjs"
+
+      - name: Pack the tarball
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          printf '**/node_modules\n' > "$DISTRIBUTION/.npmignore"
+          ( cd "$DISTRIBUTION" && npm pack --pack-destination "$RUNNER_TEMP" >/dev/null )
+          tarball="$RUNNER_TEMP/$(printf '%s' "${PACKAGE_NAME#@}" | tr '/' '-')-${VERSION}.tgz"
+          if [ ! -f "$tarball" ]; then
+            echo "::error::npm pack did not produce $tarball."
+            exit 1
+          fi
+          export TARBALL="$tarball"
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/verify-tarball.cjs" <<'EOF'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const tarball = process.env.TARBALL;
+          const distribution = process.env.DISTRIBUTION;
+
+          const entries = execFileSync('tar', ['-tzf', tarball], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+            .split('\n').filter(Boolean);
+          const listing = execFileSync('tar', ['-tvzf', tarball], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+            .split('\n').filter(Boolean);
+
+          const files = entries.filter(entry => !entry.endsWith('/')).map(entry => entry.replace(/^package\//, ''));
+          const fileSet = new Set(files);
+          const failures = [];
+
+          const withNodeModules = entries.filter(entry => /(^|\/)node_modules(\/|$)/.test(entry));
+          if (withNodeModules.length > 0) {
+            failures.push(`the tarball holds a dependency tree: ${withNodeModules.slice(0, 5).join(', ')}`);
+          }
+
+          const required = ['out/server-main.js', 'bin/vscode-server', 'product.json', 'package.json'];
+          for (const relative of required) {
+            if (!fileSet.has(relative)) { failures.push(`missing ${relative}`); }
+          }
+          if (!files.some(file => file.startsWith('resources/'))) { failures.push('missing resources'); }
+
+          const launcher = listing.find(line => line.endsWith(' package/bin/vscode-server'));
+          if (!launcher) {
+            failures.push('the tarball does not list bin/vscode-server');
+          } else if (!/^-[rwx-]*x/.test(launcher)) {
+            failures.push(`bin/vscode-server is not executable: ${launcher.split(/\s+/)[0]}`);
+          }
+
+          const extensions = fs.readdirSync(path.join(distribution, 'extensions'), { withFileTypes: true })
+            .filter(entry => entry.isDirectory() && entry.name !== 'node_modules')
+            .map(entry => entry.name);
+          for (const extension of extensions) {
+            if (!fileSet.has(`extensions/${extension}/package.json`)) {
+              failures.push(`missing built-in extension ${extension}`);
+            }
+          }
+
+          // npm's packer drops these names whatever the manifest says, so they can never be compared.
+          const neverPacked = new Set(['node_modules', '.npmignore', '.gitignore']);
+
+          function distributionFiles(folder, prefix = '') {
+            const found = [];
+            for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+              if (neverPacked.has(entry.name)) {
+                continue;
+              }
+              const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+              const full = path.join(folder, entry.name);
+              if (entry.isDirectory()) {
+                found.push(...distributionFiles(full, relative));
+              } else if (entry.isFile()) {
+                found.push(relative);
+              }
+            }
+            return found;
+          }
+
+          const expected = distributionFiles(distribution);
+          const missing = expected.filter(file => !fileSet.has(file));
+          const extra = files.filter(file => !expected.includes(file));
+          if (missing.length > 0) {
+            failures.push(`files of the distribution missing from the tarball: ${missing.slice(0, 5).join(', ')}`);
+          }
+          if (extra.length > 0) {
+            failures.push(`files in the tarball that the distribution does not hold: ${extra.slice(0, 5).join(', ')}`);
+          }
+
+          const packaged = JSON.parse(execFileSync('tar', ['-xzOf', tarball, 'package/package.json'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
+          const onDisk = JSON.parse(fs.readFileSync(path.join(distribution, 'package.json'), 'utf8'));
+          if (JSON.stringify(packaged) !== JSON.stringify(onDisk)) {
+            failures.push('the manifest in the tarball differs from the publish manifest');
+          }
+
+          if (failures.length > 0) {
+            console.error(`::error::The tarball is wrong:\n  ${failures.join('\n  ')}`);
+            process.exit(1);
+          }
+
+          console.log(`[pack] ${files.length} files, ${extensions.length} built-in extensions, no dependency tree`);
+          EOF
+          node "$RUNNER_TEMP/verify-tarball.cjs"
+
+      - name: Install the tarball
+        run: |
+          set -euo pipefail
+          consumer="$RUNNER_TEMP/consumer"
+          rm -rf "$consumer"
+          mkdir -p "$consumer"
+          ( cd "$consumer" && npm init -y >/dev/null && npm install "$TARBALL" --no-audit --no-fund )
+          echo "CONSUMER=$consumer" >> "$GITHUB_ENV"
+
+      - name: Verify the installed dependencies
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/verify-install.cjs" <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const consumer = process.env.CONSUMER;
+          const packageName = process.env.PACKAGE_NAME;
+          const installed = path.join(consumer, 'node_modules', ...packageName.split('/'));
+          const manifest = JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8'));
+
+          const installed_ = new Map();
+          function collect(tree) {
+            if (!fs.existsSync(tree)) {
+              return;
+            }
+            for (const entry of fs.readdirSync(tree, { withFileTypes: true })) {
+              if (!entry.isDirectory()) {
+                continue;
+              }
+              const folder = path.join(tree, entry.name);
+              if (entry.name === 'node_modules') {
+                collect(folder);
+                continue;
+              }
+              const candidates = entry.name.startsWith('@')
+                ? fs.readdirSync(folder, { withFileTypes: true }).filter(candidate => candidate.isDirectory()).map(candidate => path.join(folder, candidate.name))
+                : [folder];
+              for (const candidate of candidates) {
+                const manifestPath = path.join(candidate, 'package.json');
+                if (!fs.existsSync(manifestPath)) {
+                  continue;
+                }
+                const candidateManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+                const versions = installed_.get(candidateManifest.name) ?? new Set();
+                versions.add(candidateManifest.version);
+                installed_.set(candidateManifest.name, versions);
+                collect(path.join(candidate, 'node_modules'));
+              }
+            }
+          }
+          collect(path.join(consumer, 'node_modules'));
+          collect(path.join(installed, 'node_modules'));
+
+          const failures = [];
+          for (const [name, version] of Object.entries(manifest.dependencies ?? {})) {
+            const versions = installed_.get(name);
+            if (!versions) {
+              failures.push(`${name} is not installed`);
+            } else if (!versions.has(version)) {
+              failures.push(`${name} is installed as ${[...versions].join(', ')}, expected ${version}`);
+            }
+          }
+
+          if (failures.length > 0) {
+            console.error(`::error::The installed dependencies are wrong:\n  ${failures.join('\n  ')}`);
+            process.exit(1);
+          }
+
+          console.log(`[install] ${Object.keys(manifest.dependencies ?? {}).length} declared dependencies installed at their declared versions`);
+          EOF
+          node "$RUNNER_TEMP/verify-install.cjs"
+
+      - name: Verify the bundle externals resolve
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/verify-externals.cjs" <<'EOF'
+          const { builtinModules } = require('node:module');
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const consumer = process.env.CONSUMER;
+          const distribution = process.env.DISTRIBUTION;
+          const packageName = process.env.PACKAGE_NAME;
+          const bundle = JSON.parse(fs.readFileSync(process.env.BUNDLE_MANIFEST, 'utf8'));
+          const installed = path.join(consumer, 'node_modules', ...packageName.split('/'));
+
+          function packageNameOf(specifier) {
+            if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.includes(':')) {
+              return undefined;
+            }
+            const segments = specifier.split('/');
+            if (specifier.startsWith('@')) {
+              return segments.length >= 2 ? `${segments[0]}/${segments[1]}` : undefined;
+            }
+            return segments[0] || undefined;
+          }
+
+          function treePackages(tree) {
+            const names = new Set();
+            if (!fs.existsSync(tree)) {
+              return names;
+            }
+            for (const entry of fs.readdirSync(tree, { withFileTypes: true })) {
+              if (!entry.isDirectory()) {
+                continue;
+              }
+              const folder = path.join(tree, entry.name);
+              const candidates = entry.name.startsWith('@')
+                ? fs.readdirSync(folder, { withFileTypes: true }).filter(candidate => candidate.isDirectory()).map(candidate => path.join(folder, candidate.name))
+                : [folder];
+              for (const candidate of candidates) {
+                if (fs.existsSync(path.join(candidate, 'package.json'))) {
+                  names.add(path.relative(tree, candidate).split(path.sep).join('/'));
+                }
+              }
+            }
+            return names;
+          }
+
+          function resolveFrom(name, fromFolder) {
+            for (let current = fromFolder; ; current = path.dirname(current)) {
+              const candidate = path.join(current, 'node_modules', name);
+              if (fs.existsSync(path.join(candidate, 'package.json'))) {
+                return true;
+              }
+              if (path.dirname(current) === current) {
+                return false;
+              }
+            }
+          }
+
+          const distributionPackages = new Set([
+            ...treePackages(path.join(distribution, 'node_modules')),
+            ...treePackages(path.join(distribution, 'extensions', 'node_modules')),
+          ]);
+
+          const failures = [];
+          const checked = new Set();
+          for (const [entry, specifiers] of Object.entries(bundle.externals ?? {})) {
+            for (const specifier of specifiers) {
+              const name = packageNameOf(specifier);
+              if (!name || specifier.startsWith('node:') || builtinModules.includes(specifier)) {
+                continue;
+              }
+              // The distribution excludes the packages the vendored module-ignore rules drop, so
+              // only the packages it does hold have to resolve after the install.
+              if (!distributionPackages.has(name)) {
+                continue;
+              }
+              checked.add(name);
+              if (!resolveFrom(name, installed)) {
+                failures.push(`${entry}: ${specifier}`);
+              }
+            }
+          }
+
+          if (failures.length > 0) {
+            console.error(`::error::External imports the installed package cannot resolve:\n  ${failures.sort().join('\n  ')}`);
+            process.exit(1);
+          }
+
+          console.log(`[externals] ${checked.size} external packages resolve from the installed tree`);
+          EOF
+          node "$RUNNER_TEMP/verify-externals.cjs"
+
+      - name: Smoke test the installed server
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke="$RUNNER_TEMP/smoke"
+          mkdir -p "$smoke"
+          server="$CONSUMER/node_modules/${PACKAGE_NAME}/bin/vscode-server"
+
+          # The launcher runs the server as a child of its own shell, so the whole process group
+          # has to go or a stale server keeps answering on the port.
+          setsid "$server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
+          running=$!
+          trap 'kill -- -"$running" 2>/dev/null || kill "$running" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 90); do
+            if curl -fs -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
+              break
+            fi
+            sleep 1
+          done
+          if ! curl -fsS -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
+            echo "::error::The installed server did not serve the workbench document."
+            cat "$smoke/server.log" >&2
+            exit 1
+          fi
+
+          asset=$(grep -oE 'src="[^"]*workbench\.js"' "$smoke/workbench.html" | head -n 1 | cut -d'"' -f2 || true)
+          if [ -z "$asset" ] || ! curl -fsS -o /dev/null "http://127.0.0.1:8080$asset"; then
+            echo "::error::The workbench document does not reference a loadable workbench bundle."
+            cat "$smoke/server.log" >&2
+            exit 1
+          fi
+
+      - name: Publish
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/npmrc"
+          npm publish "$TARBALL" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"
+
+      - name: Confirm the published version
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/confirm.cjs" <<'EOF'
+          const { execFileSync } = require('node:child_process');
+
+          const packageName = process.env.PACKAGE_NAME;
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+
+          function view(specifier, field) {
+            return JSON.parse(execFileSync('npm', ['view', specifier, field, '--json'], {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+            }));
+          }
+
+          const published = view(`${packageName}@${version}`, 'version');
+          if (published !== version) {
+            console.error(`::error::The registry reports ${packageName}@${published} instead of ${version}.`);
+            process.exit(1);
+          }
+
+          const tags = view(packageName, 'dist-tags');
+          if (tags?.[tag] !== version) {
+            console.error(`::error::The dist-tag ${tag} resolves to ${tags?.[tag]} instead of ${version}.`);
+            process.exit(1);
+          }
+
+          console.log(`[confirm] ${packageName}@${version} is published under ${tag}`);
+          EOF
+          node "$RUNNER_TEMP/confirm.cjs"
