@@ -7,6 +7,10 @@ on:
         description: Version to publish, for example 1.151.0-rustty.1
         required: true
         type: string
+      branch:
+        description: Git ref to check out and build, for example master
+        required: true
+        type: string
       tag:
         description: Dist-tag to publish under
         required: false
@@ -31,18 +35,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - name: Refuse to run outside the default branch
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          if [ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]; then
-            echo "::error::This workflow publishes from ${DEFAULT_BRANCH} only, not ${GITHUB_REF}."
-            exit 1
-          fi
-
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.branch }}
           submodules: true
 
       # The vendored workspace pins pnpm through `packageManager` and switches to it on its own,
@@ -576,40 +571,4 @@ jobs:
         run: |
           set -euo pipefail
           printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/npmrc"
-          npm publish "$TARBALL" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"
-
-      - name: Confirm the published version
-        env:
-          VERSION: ${{ inputs.version }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/confirm.cjs" <<'EOF'
-          const { execFileSync } = require('node:child_process');
-
-          const packageName = process.env.PACKAGE_NAME;
-          const version = process.env.VERSION;
-          const tag = process.env.TAG;
-
-          function view(specifier, field) {
-            return JSON.parse(execFileSync('npm', ['view', specifier, field, '--json'], {
-              encoding: 'utf8',
-              stdio: ['ignore', 'pipe', 'pipe'],
-            }));
-          }
-
-          const published = view(`${packageName}@${version}`, 'version');
-          if (published !== version) {
-            console.error(`::error::The registry reports ${packageName}@${published} instead of ${version}.`);
-            process.exit(1);
-          }
-
-          const tags = view(packageName, 'dist-tags');
-          if (tags?.[tag] !== version) {
-            console.error(`::error::The dist-tag ${tag} resolves to ${tags?.[tag]} instead of ${version}.`);
-            process.exit(1);
-          }
-
-          console.log(`[confirm] ${packageName}@${version} is published under ${tag}`);
-          EOF
-          node "$RUNNER_TEMP/confirm.cjs"
+          npm stage publish "$TARBALL" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"

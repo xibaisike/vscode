@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { minimatch } from 'minimatch';
 import { buildRoot, extensionsBuildDir, remoteDir, upstreamBuildDir, vscodeRoot } from './lib/paths.ts';
+import { findExcludedOutputPaths } from './lib/exclusions.ts';
 import { findPackageFolder, packageNameOf } from './lib/externals.ts';
 import { readBootstrapEntryPoints } from './lib/entries.ts';
 import { readBuildIdentity } from './lib/identity.ts';
@@ -26,6 +27,110 @@ interface BundleManifest {
 	readonly profile: string;
 	readonly outDir: string;
 	readonly externals: Record<string, string[]>;
+}
+
+/** Packages that exist for the agent host and the copilot runtime. */
+const agentOnlyPackages = [
+	'@devcontainers/cli',
+	'@hpke/core',
+	'@microsoft/copilot-sdk',
+	'@vscode/copilot-api',
+	'libsodium-wrappers',
+	'zod',
+];
+
+/** Packages a running server loads by name, which no bundle import makes the artifact keep. */
+const runtimePackages = [
+	'@vscode/native-watchdog',
+];
+
+interface PackageManifest {
+	readonly name?: string;
+	readonly dependencies?: Record<string, string>;
+	readonly optionalDependencies?: Record<string, string>;
+}
+
+function readPackageManifest(folder: string): PackageManifest {
+	try {
+		return JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8')) as PackageManifest;
+	} catch {
+		return {};
+	}
+}
+
+/** The production dependencies the bundles import, with everything those depend on in turn. */
+function selectDependencies(dependencies: readonly ProductionDependency[], externals: Record<string, string[]>): Map<string, ProductionDependency> {
+	const byName = new Map<string, ProductionDependency>();
+	for (const dependency of dependencies) {
+		const name = readPackageManifest(dependency.source).name ?? readPackageManifest(dependency.folder).name;
+		if (name) {
+			byName.set(name, dependency);
+		}
+	}
+
+	const queue: string[] = [...runtimePackages];
+	for (const specifiers of Object.values(externals)) {
+		for (const specifier of specifiers) {
+			const name = packageNameOf(specifier);
+			if (name && !builtinModules.includes(specifier)) {
+				queue.push(name);
+			}
+		}
+	}
+
+	const selected = new Map<string, ProductionDependency>();
+	while (queue.length > 0) {
+		const name = queue.pop()!;
+		const dependency = byName.get(name);
+		if (!dependency || selected.has(name)) {
+			continue;
+		}
+		selected.set(name, dependency);
+		const manifest = readPackageManifest(dependency.source);
+		queue.push(...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.optionalDependencies ?? {}));
+	}
+	return selected;
+}
+
+/** Fails when the artifact carries the excluded surface or an agent-only package nothing in it needs. */
+function assertNoAgentContent(destination: string, externals: Record<string, string[]>): void {
+	const excludedPaths = findExcludedOutputPaths(path.join(destination, 'out'));
+	if (excludedPaths.length > 0) {
+		throw new Error(`The artifact holds excluded paths:\n  ${excludedPaths.sort().join('\n  ')}`);
+	}
+
+	const imported = new Set<string>();
+	for (const specifiers of Object.values(externals)) {
+		for (const specifier of specifiers) {
+			const name = packageNameOf(specifier);
+			if (name) {
+				imported.add(name);
+			}
+		}
+	}
+
+	const present = new Set<string>();
+	const required = new Set<string>();
+	walk(path.join(destination, 'node_modules'), (filePath, relativePath) => {
+		if (path.posix.basename(relativePath) !== 'package.json') {
+			return;
+		}
+		const manifest = readPackageManifest(path.dirname(filePath));
+		if (manifest.name) {
+			present.add(manifest.name);
+		}
+		for (const name of Object.keys(manifest.dependencies ?? {})) {
+			required.add(name);
+		}
+		for (const name of Object.keys(manifest.optionalDependencies ?? {})) {
+			required.add(name);
+		}
+	});
+
+	const offenders = agentOnlyPackages.filter(name => present.has(name) && !imported.has(name) && !required.has(name));
+	if (offenders.length > 0) {
+		throw new Error(`The artifact ships agent-only packages that no bundle imports:\n  ${offenders.sort().join('\n  ')}`);
+	}
 }
 
 function argValue(name: string): string | undefined {
@@ -150,25 +255,14 @@ function copyExtensions(destination: string): void {
 	console.log(`[package] ${localExtensions.length} local built-in extensions`);
 }
 
-async function copyDependencies(destination: string, platform: string, arch: string): Promise<(artifactPath: string) => boolean> {
+async function copyDependencies(destination: string, platform: string, arch: string, externals: Record<string, string[]>): Promise<{ keeps: (artifactPath: string) => boolean }> {
 	const { getProductionDependencies } = await importUpstream<{ getProductionDependencies(folder: string): ProductionDependency[] }>('lib/dependencies.ts');
-	const { ensureCopilotPlatformPackage, getCopilotExcludeFilter, getCopilotRuntimePrebuildFiles, getCopilotTgrepExcludeFilter, getRipgrepExcludeFilter } =
-		await importUpstream<{
-			ensureCopilotPlatformPackage(platform: string, arch: string, nodeModulesRoot?: string): void;
-			getCopilotExcludeFilter(platform: string, arch: string): string[];
-			getCopilotRuntimePrebuildFiles(platform: string, arch: string, nodeModulesRoot?: string): string[];
-			getCopilotTgrepExcludeFilter(platform: string, arch: string): string[];
-			getRipgrepExcludeFilter(platform: string, arch: string): string[];
-		}>('lib/copilot.ts');
-
-	ensureCopilotPlatformPackage(platform, arch, path.join(remoteDir, 'node_modules'));
+	const { getRipgrepExcludeFilter } = await importUpstream<{ getRipgrepExcludeFilter(platform: string, arch: string): string[] }>('lib/copilot.ts');
 
 	const moduleIgnore = [path.join(upstreamBuildDir, '.moduleignore'), path.join(upstreamBuildDir, `.moduleignore.${process.platform}`)]
 		.filter(rulePath => fs.existsSync(rulePath))
 		.map(createModuleIgnoreFilter);
-	const copilotRuntime = createGlobFilter(getCopilotRuntimePrebuildFiles(platform, arch, 'node_modules'));
-	const platformFilters = [getCopilotExcludeFilter(platform, arch), getCopilotTgrepExcludeFilter(platform, arch), getRipgrepExcludeFilter(platform, arch)]
-		.map(createGlobFilter);
+	const platformFilters = [getRipgrepExcludeFilter(platform, arch)].map(createGlobFilter);
 
 	const keeps = (artifactPath: string): boolean => {
 		const segments = artifactPath.split('/');
@@ -182,12 +276,12 @@ async function copyDependencies(destination: string, platform: string, arch: str
 		if (!platformFilters.every(filter => filter(artifactPath))) {
 			return false;
 		}
-		return copilotRuntime(artifactPath) || moduleIgnore.every(filter => filter(artifactPath));
+		return moduleIgnore.every(filter => filter(artifactPath));
 	};
 
-	const dependencies = getProductionDependencies(remoteDir);
+	const dependencies = selectDependencies(await getProductionDependencies(remoteDir), externals);
 	let files = 0;
-	for (const dependency of dependencies) {
+	for (const dependency of dependencies.values()) {
 		const folder = path.relative(remoteDir, dependency.folder).split(path.sep).join('/');
 		if (folder.startsWith('..') || path.isAbsolute(folder)) {
 			throw new Error(`Production dependency ${dependency.folder} is outside of ${remoteDir}.`);
@@ -205,8 +299,8 @@ async function copyDependencies(destination: string, platform: string, arch: str
 			files++;
 		});
 	}
-	console.log(`[package] ${dependencies.length} production dependencies, ${files} files`);
-	return keeps;
+	console.log(`[package] ${dependencies.size} production dependencies, ${files} files`);
+	return { keeps };
 }
 
 function writeLaunchers(destination: string, product: Record<string, unknown>, version: string, commit: string): string[] {
@@ -346,7 +440,7 @@ async function main(): Promise<void> {
 
 	copyBundles(bundleDir, destination);
 	copyExtensions(destination);
-	const keeps = await copyDependencies(destination, platform, arch);
+	const { keeps } = await copyDependencies(destination, platform, arch, manifest.externals);
 
 	const remotePackageJson = JSON.parse(fs.readFileSync(path.join(remoteDir, 'package.json'), 'utf8')) as Record<string, unknown>;
 	const packageJson = JSON.stringify({
@@ -377,6 +471,7 @@ async function main(): Promise<void> {
 
 	assertExternalsResolve(destination, manifest.externals, keeps);
 	assertArtifactIsComplete(destination, launchers, product);
+	assertNoAgentContent(destination, manifest.externals);
 
 	console.log(`[package] ${destination}`);
 }

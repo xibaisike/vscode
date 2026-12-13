@@ -65,3 +65,41 @@ packages/vscode-server-build/.build/vscode-server-linux-x64/bin/vscode-server --
 ```
 
 Set `VSCODE_SERVER_NODE` to run them with another Node.js binary.
+
+## Excluded agent and sessions surface
+
+This product does not accept the VS Code agent and sessions features, so the build leaves them out.
+`src/lib/exclusions.ts` holds the excluded source:
+
+- the agent host and sessions layers: `vs/sessions`, `vs/platform/agentHost`,
+  `vs/workbench/contrib/sessions` and `vs/workbench/services/agentHost`;
+- the chat contributions that exist for agents: `vs/workbench/contrib/chat` and the agent-only chat
+  contributions, plus the extension host API files for remote agent hosts, chat agents and the
+  browser tunnel proxy;
+- the agent host server entry points, so the artifact starts no agent host process.
+
+An excluded module resolves to an empty module, or - when kept code still imports a symbol from it -
+to a generated stub that exports exactly the names those importers use and binds them to one inert,
+side-effect-free value. A stub also carries the module's own service identifiers and extension host
+customers: it binds the real identifiers the excluded module declared and registers an inert
+implementation for each, so kept code that injects one still resolves it. A bundle that builds its
+services from the global registries gets the registrations of the excluded modules that never enter
+it, which is why the workbench still starts. The artifact therefore runs no agent host and exposes no
+agent, session or agent-driven chat surface. Packaging ships only the dependencies the bundles
+import, plus the packages a running server loads by name (`@vscode/native-watchdog`), so the
+agent-only packages and the copilot runtime stay out of `node_modules/`. `deps/vscode` is never
+modified.
+
+A submodule upgrade surfaces drift as a build failure instead of a silently different product:
+
+- a kept module importing a name the stub does not export fails the bundle and names the importer
+  and the excluded module;
+- an entry list that differs from the vendored server-and-web entries minus the excluded ones fails
+  the bundle;
+- a module of an excluded tree in any bundle's module graph, an excluded path in the output or in
+  the artifact, and an agent-only package that no bundle imports each fail the build.
+
+```sh
+pnpm --filter vscode-server-build run bundle --profile production
+pnpm --filter vscode-server-build run package
+```
