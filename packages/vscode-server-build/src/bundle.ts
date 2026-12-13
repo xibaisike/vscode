@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildRoot, sourceDir } from './lib/paths.ts';
 import { assertEntryParity, assertEntrySourcesExist, cssBundleEntryPoints, entryPoints, readBootstrapEntryPoints, serverEntryPoints } from './lib/entries.ts';
+import { assertNoExcludedInputs, exclusionsPlugin, pruneExcludedOutput, reachesServiceRegistry, registrationsEntry } from './lib/exclusions.ts';
 import { externalsPlugin, packageNameOf } from './lib/externals.ts';
 import { readBuildIdentity } from './lib/identity.ts';
 import { buildProductConfiguration } from './lib/product.ts';
@@ -51,11 +52,6 @@ interface SvgModule {
 	optimizeSvgFiles(outDir: string, minify: boolean): Promise<void>;
 }
 
-interface AgentHostCryptoModule {
-	readonly agentHostCryptoOutDir: string;
-	bundleAgentHostCrypto(options: { outDir: string; minify?: boolean }): Promise<void>;
-}
-
 function toObjectLiteralBody(value: unknown): string {
 	const json = JSON.stringify(value);
 	return json.substring(1, json.length - 1);
@@ -100,7 +96,6 @@ async function main(): Promise<void> {
 	const { copyResources } = await importUpstream<ResourcesModule>('next/resources.ts');
 	const { compileStandaloneFiles } = await importUpstream<StandaloneModule>('next/standalone.ts');
 	const { optimizeSvgFiles } = await importUpstream<SvgModule>('next/svg.ts');
-	const agentHostCrypto = await importUpstream<AgentHostCryptoModule>('next/agentHostCrypto.ts');
 
 	await fs.promises.rm(outDir, { recursive: true, force: true });
 	await fs.promises.mkdir(outDir, { recursive: true });
@@ -117,6 +112,7 @@ async function main(): Promise<void> {
 		const entryPath = path.join(sourceDir, `${entry}.ts`);
 		const bundlesCss = cssBundleEntryPoints.has(entry);
 		const plugins: esbuild.Plugin[] = [
+			exclusionsPlugin(),
 			...(platform === 'node' ? [inlineMinimistPlugin()] : []),
 			externalsPlugin(),
 			...(bundlesCss ? [] : [cssExternalPlugin()]),
@@ -134,6 +130,9 @@ async function main(): Promise<void> {
 			...(bundlesCss ? { outdir: outDir } : { outfile: path.join(outDir, `${entry}.js`) }),
 			loader: bundle.bundleAssetLoaders,
 			assetNames: 'media/[name]',
+			// A bundle that builds its services from the global registries needs the registrations
+			// of the excluded modules that never enter it.
+			...(reachesServiceRegistry(entry) ? { inject: [registrationsEntry] } : {}),
 			plugins,
 		});
 
@@ -145,6 +144,8 @@ async function main(): Promise<void> {
 	for (const entry of bootstrapEntryPoints) {
 		await bundleEntry(entry, 'node');
 	}
+
+	assertNoExcludedInputs(results.map(({ entry, result }) => ({ entry, inputs: Object.keys(result.metafile?.inputs ?? {}) })));
 
 	let indexMap = new Map<string, number>();
 	if (nlsModule && collector) {
@@ -203,7 +204,7 @@ async function main(): Promise<void> {
 
 	await copyResources(sourceDir, outDir, 'server-web', minify);
 	await compileStandaloneFiles(sourceDir, outDir, 'server-web', minify);
-	await agentHostCrypto.bundleAgentHostCrypto({ minify, outDir: path.join(outDir, agentHostCrypto.agentHostCryptoOutDir) });
+	pruneExcludedOutput(outDir);
 	await optimizeSvgFiles(outDir, minify);
 
 	// The browser loads the bundles without an import map, so a bundle it runs must not import a

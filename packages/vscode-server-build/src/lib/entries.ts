@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isExcludedEntry } from './exclusions.ts';
 import { sourceDir, upstreamBuildDir } from './paths.ts';
 import { importUpstream } from './upstream.ts';
 
@@ -12,9 +13,6 @@ export const serverEntryPoints = [
 	'vs/workbench/api/node/extensionHostProcess',
 	'vs/platform/files/node/watcher/watcherMain',
 	'vs/platform/terminal/node/ptyHostMain',
-	'vs/platform/agentHost/node/agentHostMain',
-	'vs/platform/agentHost/node/diffWorkerMain',
-	'vs/platform/agentHost/node/containerWrapper/containerWrapperMain',
 ];
 
 export const workerEntryPoints = [
@@ -184,16 +182,19 @@ export function readUpstreamEntryPoints(): string[] {
 /** Fails when the declared entry points and the vendored source's server-and-web target differ. */
 export function assertEntryParity(declared: readonly string[] = entryPoints): void {
 	const upstream = readUpstreamEntryPoints();
-	const missing = upstream.filter(entry => !declared.includes(entry));
-	const unexpected = declared.filter(entry => !upstream.includes(entry));
-	if (missing.length > 0 || unexpected.length > 0) {
+	const expected = upstream.filter(entry => !isExcludedEntry(entry));
+	const excluded = declared.filter(entry => isExcludedEntry(entry));
+	const missing = expected.filter(entry => !declared.includes(entry));
+	const unexpected = declared.filter(entry => !upstream.includes(entry) && !isExcludedEntry(entry));
+	if (excluded.length > 0 || missing.length > 0 || unexpected.length > 0) {
 		const details = [
+			excluded.length > 0 ? `excluded by src/lib/exclusions.ts: ${excluded.join(', ')}` : undefined,
 			missing.length > 0 ? `missing from src/lib/entries.ts: ${missing.join(', ')}` : undefined,
 			unexpected.length > 0 ? `not declared by the vendored source: ${unexpected.join(', ')}` : undefined,
 		].filter(Boolean).join('\n  ');
 		throw new Error(`The declared server-and-web entry points do not match the vendored source:\n  ${details}`);
 	}
-	console.log(`[entries] ${entryPoints.length} entry points match the vendored server-and-web target`);
+	console.log(`[entries] ${entryPoints.length} entry points match the vendored server-and-web target without the excluded entries`);
 }
 
 /** Fails when a declared entry point has no source file in the vendored source. */
