@@ -27,7 +27,7 @@ pnpm install                                                  # this build packa
 pnpm --filter vscode-server-build run install-vendored        # installs deps/vscode
 pnpm --filter vscode-server-build run build-extensions        # fills deps/vscode/.build/extensions
 pnpm --filter vscode-server-build run bundle --profile production
-pnpm --filter vscode-server-build run package                 # assembles the artifact
+pnpm --filter vscode-server-build run package --profile production   # assembles the artifact
 ```
 
 `pnpm --filter vscode-server-build run build` runs all four steps in order.
@@ -44,8 +44,9 @@ pnpm --filter vscode-server-build run bundle --profile development
 pnpm --filter vscode-server-build run bundle --profile production
 ```
 
-`package` consumes the production bundles, because the artifact stamps the localization metadata
-hash of their `nls.keys.json` and `nls.messages.json`.
+`package` takes the same `--profile` and consumes the bundles of that profile. Only the production
+bundles get a localization metadata hash in `product.json`, because they are the only ones holding
+`nls.keys.json` and `nls.messages.json`.
 
 ## Packaging
 
@@ -101,5 +102,5 @@ A submodule upgrade surfaces drift as a build failure instead of a silently diff
 
 ```sh
 pnpm --filter vscode-server-build run bundle --profile production
-pnpm --filter vscode-server-build run package
+pnpm --filter vscode-server-build run package --profile production
 ```

@@ -10,7 +10,7 @@ import { readBuildIdentity } from './lib/identity.ts';
 import { renderBrowserLauncher, renderCliLauncher, renderServerLauncher } from './lib/launchers.ts';
 import { readLocalExtensions } from './lib/localExtensions.ts';
 import { assertNoGalleryOrTelemetry, assertNoMarketplaceBuiltInExtensions, buildProductConfiguration } from './lib/product.ts';
-import { profiles } from './lib/profiles.ts';
+import { parseProfile, profiles } from './lib/profiles.ts';
 import { importUpstream } from './lib/upstream.ts';
 
 const supportedPlatform = 'linux';
@@ -368,7 +368,7 @@ function assertExternalsResolve(destination: string, externals: Record<string, s
 	}
 }
 
-function assertArtifactIsComplete(destination: string, launchers: readonly string[], product: Record<string, unknown>): void {
+function assertArtifactIsComplete(destination: string, launchers: readonly string[], product: Record<string, unknown>, nls: boolean): void {
 	const required = [
 		'out/server-main.js',
 		'out/server-cli.js',
@@ -410,7 +410,7 @@ function assertArtifactIsComplete(destination: string, launchers: readonly strin
 	const packagedProduct = JSON.parse(fs.readFileSync(path.join(destination, 'product.json'), 'utf8')) as Record<string, unknown>;
 	assertNoGalleryOrTelemetry(packagedProduct);
 	assertNoMarketplaceBuiltInExtensions(packagedProduct);
-	for (const key of ['version', 'commit', 'date', 'nlsMetadataHash']) {
+	for (const key of ['version', 'commit', 'date', ...(nls ? ['nlsMetadataHash'] : [])]) {
 		if (!packagedProduct[key]) {
 			throw new Error(`The packaged product configuration has no ${key}.`);
 		}
@@ -422,11 +422,12 @@ function assertArtifactIsComplete(destination: string, launchers: readonly strin
 
 async function main(): Promise<void> {
 	const { platform, arch } = readTarget();
-	const profile = profiles.production;
+	const profileName = parseProfile();
+	const profile = profiles[profileName];
 	const bundleDir = path.join(buildRoot, profile.outDir);
 	const manifestPath = path.join(buildRoot, `${profile.outDir}.json`);
 	if (!fs.existsSync(manifestPath)) {
-		throw new Error(`Missing ${manifestPath}. Run "pnpm --filter vscode-server-build run bundle --profile production" first.`);
+		throw new Error(`Missing ${manifestPath}. Run "pnpm --filter vscode-server-build run bundle --profile ${profileName}" first.`);
 	}
 	const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as BundleManifest;
 
@@ -455,7 +456,7 @@ async function main(): Promise<void> {
 
 	fs.writeFileSync(
 		path.join(destination, 'product.json'),
-		JSON.stringify({ ...product, nlsMetadataHash: computeNLSMetadataHash(bundleDir, identity.commit) }, undefined, '\t'));
+		JSON.stringify({ ...product, ...(profile.nls ? { nlsMetadataHash: computeNLSMetadataHash(bundleDir, identity.commit) } : {}) }, undefined, '\t'));
 
 	const license = path.join(remoteDir, 'LICENSE');
 	if (fs.existsSync(license)) {
@@ -470,7 +471,7 @@ async function main(): Promise<void> {
 	inlinePackageMetadata(destination, await readBootstrapEntryPoints(), packageJson);
 
 	assertExternalsResolve(destination, manifest.externals, keeps);
-	assertArtifactIsComplete(destination, launchers, product);
+	assertArtifactIsComplete(destination, launchers, product, profile.nls);
 	assertNoAgentContent(destination, manifest.externals);
 
 	console.log(`[package] ${destination}`);

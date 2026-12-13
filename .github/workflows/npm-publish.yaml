@@ -27,7 +27,6 @@ permissions:
 env:
   PACKAGE_NAME: '@rustty/vscode-server-worker'
   DISTRIBUTION: packages/vscode-server-build/.build/vscode-server-linux-x64
-  BUNDLE_MANIFEST: packages/vscode-server-build/.build/out-vscode-server-web-min.json
 
 jobs:
   publish:
@@ -117,11 +116,25 @@ jobs:
       - name: Build the built-in extensions
         run: pnpm --filter vscode-server-build run build-extensions
 
+      - name: Resolve the build profile
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          profile=production
+          out_dir=out-vscode-server-web-min
+          if [ "$TAG" = "alpha" ]; then
+            profile=development
+            out_dir=out-vscode-server-web
+          fi
+          echo "PROFILE=$profile" >> "$GITHUB_ENV"
+          echo "BUNDLE_MANIFEST=packages/vscode-server-build/.build/$out_dir.json" >> "$GITHUB_ENV"
+
       - name: Bundle
-        run: pnpm --filter vscode-server-build run bundle --profile production
+        run: pnpm --filter vscode-server-build run bundle --profile "$PROFILE"
 
       - name: Package
-        run: pnpm --filter vscode-server-build run package
+        run: pnpm --filter vscode-server-build run package --profile "$PROFILE"
 
       - name: Write the publish manifest
         env:
