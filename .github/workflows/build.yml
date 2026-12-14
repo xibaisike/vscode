@@ -52,7 +52,7 @@ jobs:
         run: pnpm --filter vscode-server-build run bundle --profile production
 
       - name: Package
-        run: pnpm --filter vscode-server-build run package
+        run: pnpm --filter vscode-server-build run package --profile production
 
       - name: Archive
         run: tar -czf "$RUNNER_TEMP/vscode-server-linux-x64.tar.gz" -C packages/vscode-server-build/.build vscode-server-linux-x64
