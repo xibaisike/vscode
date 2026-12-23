@@ -61,11 +61,11 @@ Bundles SHALL embed the version, commit and build date of the vendored source th
 - **THEN** the embedded product configuration reports the version, commit and date of the checked-out vendored source
 
 ### Requirement: Built-in extension list injection
-The web-facing bundles SHALL embed the list of built-in extensions present in the extension build directory.
+The web-facing bundles SHALL embed the list of built-in extensions present in the extension build directory, except those excluded by `excludedBuiltinExtensionPatterns`.
 
 #### Scenario: Extensions present
 - **WHEN** the extension build directory contains built-in extensions
-- **THEN** the embedded list contains exactly those extensions
+- **THEN** the embedded list contains exactly those extensions that are not excluded
 
 #### Scenario: Extensions absent
 - **WHEN** the extension build directory does not exist

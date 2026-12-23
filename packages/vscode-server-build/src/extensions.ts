@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import type { Stream } from 'node:stream';
 import { extensionsBuildDir, vscodeRoot } from './lib/paths.ts';
 import { readLocalExtensions } from './lib/localExtensions.ts';
-import { assertScannedExtensionsMatchDirectory } from './lib/builtinExtensions.ts';
+import { assertScannedExtensionsMatchDirectory, isExcludedBuiltinExtension } from './lib/builtinExtensions.ts';
 import { importUpstream } from './lib/upstream.ts';
 
 interface ExtensionsModule {
@@ -74,8 +74,16 @@ const buildSteps: readonly BuildStep[] = [
 	gulpStep('compile-extension-media-build'),
 ];
 
+function removeExcludedExtensions(): void {
+	for (const entry of fs.readdirSync(extensionsBuildDir, { withFileTypes: true })) {
+		if (entry.isDirectory() && isExcludedBuiltinExtension(entry.name)) {
+			fs.rmSync(path.join(extensionsBuildDir, entry.name), { recursive: true, force: true });
+		}
+	}
+}
+
 function assertLocalExtensionsBuilt(): void {
-	const local = readLocalExtensions();
+	const local = readLocalExtensions().filter(name => !isExcludedBuiltinExtension(name));
 	const missing = local.filter(name => !fs.existsSync(path.join(extensionsBuildDir, name, 'package.json')));
 	if (missing.length > 0) {
 		throw new Error(`Built-in extensions missing from ${extensionsBuildDir}:\n  ${missing.join('\n  ')}`);
@@ -90,6 +98,7 @@ async function main(): Promise<void> {
 		console.log(`[extensions] ${step.name}`);
 		await step.run();
 	}
+	removeExcludedExtensions();
 	assertLocalExtensionsBuilt();
 	await assertScannedExtensionsMatchDirectory();
 }

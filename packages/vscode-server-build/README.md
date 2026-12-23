@@ -66,9 +66,11 @@ or a target other than the host:
 pnpm --filter vscode-server-build run package --profile production --platform linux --arch x64
 ```
 
-The build packages every local built-in extension of the vendored source except the test-only ones
-and `copilot`, and downloads no marketplace built-in extension, so the artifact ships neither the
-marketplace extensions nor copilot. Extensions can still be installed from files.
+The build packages every local built-in extension of the vendored source except the test-only ones,
+`copilot` and the extensions `src/lib/builtinExtensions.ts` excludes (`git`, `git-base`, `github`,
+`github-authentication`, `microsoft-authentication` and `theme-*`), and downloads no marketplace
+built-in extension, so the artifact ships neither the marketplace extensions nor copilot. Extensions
+can still be installed from files.
 
 The launchers run on the Node.js of the system and refuse to start on another major version. POSIX
 targets use sh on Linux and bash on macOS, where they resolve their location through a symlink-safe

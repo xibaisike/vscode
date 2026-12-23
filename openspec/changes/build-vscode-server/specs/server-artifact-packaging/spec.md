@@ -14,11 +14,11 @@ Packaging SHALL assemble the bundles, built-in extensions, runtime dependencies,
 - **THEN** the server starts and serves the browser workbench
 
 ### Requirement: Built-in extensions are included
-The artifact SHALL include every local built-in extension of the vendored source except test-only extensions, plus the marketplace extensions the product configuration declares for the target platform.
+The artifact SHALL include every local built-in extension of the vendored source except test-only extensions and the extensions excluded by `excludedBuiltinExtensionPatterns`, plus the marketplace extensions the product configuration declares for the target platform.
 
 #### Scenario: Local extensions included
 - **WHEN** packaging completes
-- **THEN** every local built-in extension except the test-only ones is present in the artifact
+- **THEN** every local built-in extension except the test-only and excluded ones is present in the artifact
 
 #### Scenario: Marketplace extensions filtered by platform
 - **WHEN** the product configuration declares a marketplace extension that is not available for the target platform
