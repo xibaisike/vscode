@@ -40,7 +40,7 @@
 - [x] 6.2 Copy `remote/` production dependencies filtered by the vendored module-ignore rules and fail when an external import has no runtime package; verify a deliberately missing external makes packaging report the package name.
 - [x] 6.3 Generate launcher scripts with product name, version and commit substituted, executable permissions and a Node 24 guard; verify a launcher exits with the required-version error on another major version and starts under Node 24.
 - [x] 6.4 Stamp product metadata and inline package metadata into the bootstrap entries; verify the stamped values and that the bootstrap entries read metadata from the bundle.
-- [x] 6.5 Restrict packaging to linux-x64; verify invoking it for another platform or architecture exits with the supported-target error.
+- [x] 6.5 Restrict packaging to the supported linux-x64, darwin-x64, darwin-arm64 and win32-x64 targets and require the target to match the host; verify invoking it for an unsupported target exits with the supported-target error and invoking it for another supported platform exits with the host-mismatch error.
 - [x] 6.6 Document the packaging and launch commands in the build package README; verify the documented commands run as written.
 
 ## 7. Integration

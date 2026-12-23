@@ -15,8 +15,28 @@ permissions:
 
 jobs:
   build:
-    name: vscode-server linux-x64
-    runs-on: ubuntu-24.04
+    name: vscode-server ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            platform: linux
+            arch: x64
+            os: ubuntu-24.04
+          - target: darwin-x64
+            platform: darwin
+            arch: x64
+            os: macos-15-intel
+          - target: darwin-arm64
+            platform: darwin
+            arch: arm64
+            os: macos-15
+          - target: win32-x64
+            platform: win32
+            arch: x64
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
@@ -35,6 +55,7 @@ jobs:
           node-version-file: deps/vscode/.nvmrc
 
       - name: Install the system libraries the native modules compile against
+        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxkbfile-dev libkrb5-dev
@@ -52,27 +73,37 @@ jobs:
         run: pnpm --filter vscode-server-build run bundle --profile production
 
       - name: Package
-        run: pnpm --filter vscode-server-build run package --profile production
+        run: pnpm --filter vscode-server-build run package --profile production --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
       - name: Archive
-        run: tar -czf "$RUNNER_TEMP/vscode-server-linux-x64.tar.gz" -C packages/vscode-server-build/.build vscode-server-linux-x64
+        if: matrix.platform != 'win32'
+        shell: bash
+        run: tar -czf "$RUNNER_TEMP/vscode-server-${{ matrix.target }}.tar.gz" -C packages/vscode-server-build/.build "vscode-server-${{ matrix.target }}"
+
+      - name: Archive
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: Compress-Archive -Path "packages\vscode-server-build\.build\vscode-server-${{ matrix.target }}" -DestinationPath "$env:RUNNER_TEMP\vscode-server-${{ matrix.target }}.zip"
 
       - name: Smoke test the artifact
+        if: matrix.platform != 'win32'
         shell: bash
         run: |
           set -euo pipefail
           smoke="$RUNNER_TEMP/smoke"
           mkdir -p "$smoke"
-          tar -xzf "$RUNNER_TEMP/vscode-server-linux-x64.tar.gz" -C "$smoke"
+          tar -xzf "$RUNNER_TEMP/vscode-server-${{ matrix.target }}.tar.gz" -C "$smoke"
 
-          "$smoke/vscode-server-linux-x64/bin/vscode-server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
+          "$smoke/vscode-server-${{ matrix.target }}/bin/vscode-server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
 
-          for _ in $(seq 1 90); do
+          attempt=0
+          while [ "$attempt" -lt 90 ]; do
             if curl -fs -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
               break
             fi
+            attempt=$((attempt + 1))
             sleep 1
           done
           if ! curl -fsS -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
@@ -88,10 +119,69 @@ jobs:
             exit 1
           fi
 
+      - name: Smoke test the artifact
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'vscode-server-win32-x64.zip'
+          $smoke = Join-Path $env:RUNNER_TEMP 'smoke'
+          Remove-Item -Recurse -Force $smoke -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $smoke | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $smoke -Force
+
+          $server = Join-Path $smoke 'vscode-server-win32-x64\bin\vscode-server.cmd'
+          if (-not (Test-Path $server)) {
+            $found = Get-ChildItem -Path $smoke -Recurse -Filter 'vscode-server.cmd' | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+            if (-not $found) { throw 'The archive does not hold bin/vscode-server.cmd.' }
+            $server = $found.FullName
+          }
+
+          $stdout = Join-Path $smoke 'server.out.log'
+          $stderr = Join-Path $smoke 'server.err.log'
+          $command = "`"`"$server`" --host 127.0.0.1 --port 8080 --without-connection-token`""
+          $process = Start-Process -FilePath $env:ComSpec -ArgumentList '/d', '/s', '/c', $command -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -WindowStyle Hidden
+          $failure = $null
+          try {
+            $workbench = $null
+            for ($attempt = 0; $attempt -lt 90; $attempt++) {
+              try {
+                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 5
+                if ($response.StatusCode -eq 200) { $workbench = $response.Content; break }
+              } catch {}
+              Start-Sleep -Seconds 1
+            }
+            if (-not $workbench) {
+              $failure = 'The server did not serve the workbench document.'
+            } else {
+              $match = [regex]::Match($workbench, 'src="([^"]*workbench\.js)"')
+              if (-not $match.Success) {
+                $failure = 'The workbench document does not reference a loadable workbench bundle.'
+              } else {
+                try {
+                  Invoke-WebRequest -Uri ("http://127.0.0.1:8080" + $match.Groups[1].Value) -UseBasicParsing -TimeoutSec 30 | Out-Null
+                } catch {
+                  $failure = 'The workbench document does not reference a loadable workbench bundle.'
+                }
+              }
+            }
+          } finally {
+            if ($process -and -not $process.HasExited) {
+              & taskkill /PID $process.Id /T /F *> $null
+              $process.WaitForExit(5000) | Out-Null
+            }
+          }
+          if ($failure) {
+            Write-Host "::error::$failure"
+            if (Test-Path $stdout) { Get-Content $stdout }
+            if (Test-Path $stderr) { Get-Content $stderr }
+            exit 1
+          }
+
       - uses: actions/upload-artifact@v4
         with:
-          name: vscode-server-linux-x64
-          path: ${{ runner.temp }}/vscode-server-linux-x64.tar.gz
+          name: vscode-server-${{ matrix.target }}
+          path: ${{ runner.temp }}/vscode-server-${{ matrix.target }}.${{ matrix.platform == 'win32' && 'zip' || 'tar.gz' }}
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

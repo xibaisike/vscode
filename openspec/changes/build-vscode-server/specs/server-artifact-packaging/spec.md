@@ -51,11 +51,15 @@ The artifact SHALL NOT ship a Node.js runtime, and its launchers SHALL run on a 
 - **THEN** the launcher exits with an error stating that Node.js 24 is required
 
 ### Requirement: Launcher scripts
-The artifact SHALL provide launchers for the server, the remote CLI, the browser helper and the requirements check, with executable permissions and with product name, version and commit substituted.
+The artifact SHALL provide platform-appropriate launchers for the server, the remote CLI, the browser helper and the requirements check, with product name, version and commit substituted. POSIX launchers SHALL be executable scripts for their target shell; Windows launchers SHALL be `.cmd` files that start the server through a Node helper script.
 
-#### Scenario: Launchers present and executable
-- **WHEN** packaging completes
-- **THEN** each launcher exists in the artifact, is executable, and contains this project's product name, version and commit instead of placeholders
+#### Scenario: POSIX launchers present and executable
+- **WHEN** packaging completes for linux-x64, darwin-x64 or darwin-arm64
+- **THEN** each POSIX launcher exists in the artifact, is executable, uses sh on Linux and bash with a symlink-safe root lookup on macOS, and contains this project's product name, version and commit instead of placeholders
+
+#### Scenario: Windows launchers present
+- **WHEN** packaging completes for win32-x64
+- **THEN** `bin/vscode-server.cmd`, the remote CLI and browser `.cmd` launchers, and `bin/helpers/launcher.cjs` exist in the artifact, contain this project's product name, version and commit instead of placeholders, and start the same Node entry points as the POSIX launchers
 
 ### Requirement: Metadata stamping and inlining
 The artifact's package metadata SHALL declare an ES module package with no dependency entries, the product metadata SHALL be stamped with commit, build date, version and localization metadata hash, and the bootstrap entries SHALL carry the package metadata inline.
@@ -69,15 +73,19 @@ The artifact's package metadata SHALL declare an ES module package with no depen
 - **THEN** the bootstrap entries read their package metadata from the bundle itself rather than from a file in the artifact
 
 ### Requirement: Supported target platform
-Packaging SHALL target linux-x64.
+Packaging SHALL support linux-x64, darwin-x64, darwin-arm64 and win32-x64, and SHALL run on the target platform and architecture because native dependencies and built-in extensions are built for the host.
 
 #### Scenario: Supported target
-- **WHEN** packaging runs for linux-x64
-- **THEN** an artifact is produced
+- **WHEN** packaging runs on a supported host for its own platform and architecture
+- **THEN** an artifact is produced for that target
 
 #### Scenario: Unsupported target
 - **WHEN** packaging is invoked for another platform or architecture
-- **THEN** it exits with an error naming linux-x64 as the supported target
+- **THEN** it exits with an error naming the supported targets
+
+#### Scenario: Target differs from host
+- **WHEN** packaging is invoked for a supported target other than the host platform or architecture
+- **THEN** it exits with an error stating that packaging runs on the target itself
 
 ### Requirement: Server serves the browser workbench
 The packaged server SHALL serve the browser workbench over HTTP from the artifact.

@@ -42,7 +42,7 @@ function readRequiredNodeVersion(): string {
 
 function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(command, args, { cwd, env, stdio: 'inherit' });
+		const child = spawn(command, args, { cwd, env, stdio: 'inherit', shell: process.platform === 'win32' });
 		child.on('error', reject);
 		child.on('close', (code, signal) => {
 			if (code === 0) {

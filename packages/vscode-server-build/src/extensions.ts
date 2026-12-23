@@ -22,7 +22,7 @@ interface BuildStep {
 
 function run(command: string, args: string[], cwd: string): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(command, args, { cwd, stdio: 'inherit' });
+		const child = spawn(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
 		child.on('error', reject);
 		child.on('close', code => {
 			if (code === 0) {

@@ -17,13 +17,13 @@ Constraints observed in the vendored source:
 **Goals:**
 
 - A bundler this project owns that reads `deps/vscode/src` and emits server plus web workbench bundles, with an entry set verified against upstream's server-and-web target.
-- An artifact that runs on a system Node.js 24 on linux-x64 without the vendored checkout.
+- An artifact that runs on a system Node.js 24 on linux-x64, darwin-x64, darwin-arm64 or win32-x64 without the vendored checkout.
 - Development and production profiles, with the vendored source tree left unmodified by every build.
 
 **Non-Goals:**
 
 - Desktop/Electron, web-only and mobile targets.
-- Platforms other than linux-x64.
+- Cross-compiling an artifact for a platform or architecture other than the host.
 - Shipping a Node.js runtime inside the artifact.
 - Extension gallery or telemetry configuration.
 - Upstream release concerns: signing, artifact feeds, universal builds, CDN source maps.
@@ -43,7 +43,9 @@ Constraints observed in the vendored source:
 
 **Build built-in extensions with upstream's gulp tasks.** `.build/extensions` is produced by upstream's extension build tasks; we do not reimplement extension packaging.
 
-**Assemble the artifact ourselves, reusing upstream's dependency listing.** Packaging copies bundles, extensions, `remote/` production dependencies (filtered by the vendored `.moduleignore` rules), launcher scripts and stamped metadata into one directory, and inlines package metadata into the bootstrap entries. *Alternative:* a hand-rolled dependency glob list — rejected, it would drift from the lockfile.
+**Assemble the artifact ourselves, reusing upstream's dependency listing.** Packaging copies bundles, extensions, `remote/` production dependencies (filtered by the vendored `.moduleignore` rules for the target platform), launcher scripts and stamped metadata into one directory, and inlines package metadata into the bootstrap entries. *Alternative:* a hand-rolled dependency glob list — rejected, it would drift from the lockfile.
+
+**Package on the target platform and architecture.** Native remote dependencies and native built-in extensions are built for the host, so packaging validates that the requested target matches the host instead of cross-compiling. Launch scripts are generated for each target: sh with `readlink -f` on Linux, bash with a `realdir` helper on macOS, and `.cmd` launchers backed by a Node helper on Windows.
 
 **No Node.js runtime in the artifact.** Launchers run on a system Node.js 24 and exit with a clear error on any other major version. *Alternative:* download upstream's Node 24.22.3 into the artifact — rejected for this change.
 

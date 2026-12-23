@@ -1,7 +1,7 @@
 # vscode-server-build
 
-Builds a self-contained VS Code server for linux-x64 from the vendored VS Code sources in
-`deps/vscode`, and serves the browser workbench from it.
+Builds a self-contained VS Code server for linux-x64, darwin-x64, darwin-arm64 and win32-x64
+from the vendored VS Code sources in `deps/vscode`, and serves the browser workbench from it.
 
 ## Prerequisites
 
@@ -17,6 +17,10 @@ Builds a self-contained VS Code server for linux-x64 from the vendored VS Code s
   ```sh
   sudo apt-get install -y pkg-config libx11-dev libxkbfile-dev libkrb5-dev
   ```
+
+  On macOS the Xcode command line tools provide the toolchain. On Windows the Visual Studio C++
+  build tools and Python are required. Packaging runs on the target platform and architecture,
+  because the installed dependencies and built-in extensions contain native binaries for the host.
 
 ## Commands
 
@@ -50,19 +54,32 @@ bundles get a localization metadata hash in `product.json`, because they are the
 
 ## Packaging
 
-The artifact is written to `.build/vscode-server-linux-x64` and holds the bundles under `out/`, the
-built-in extensions under `extensions/`, the runtime dependencies under `node_modules/`, the
-metadata, and the launchers under `bin/`. Packaging only supports linux-x64: passing another
-`--platform` or `--arch` reports the supported target.
+The artifact is written to `.build/vscode-server-${platform}-${arch}` and holds the bundles under
+`out/`, the built-in extensions under `extensions/`, the runtime dependencies under `node_modules/`,
+the metadata, and the launchers under `bin/`.
+
+Supported targets are linux-x64, darwin-x64, darwin-arm64 and win32-x64. `package` defaults to the
+host platform and architecture, and fails when `--platform` or `--arch` names an unsupported target
+or a target other than the host:
+
+```sh
+pnpm --filter vscode-server-build run package --profile production --platform linux --arch x64
+```
 
 The build packages every local built-in extension of the vendored source except the test-only ones
 and `copilot`, and downloads no marketplace built-in extension, so the artifact ships neither the
 marketplace extensions nor copilot. Extensions can still be installed from files.
 
-The launchers run on the Node.js of the system and refuse to start on another major version:
+The launchers run on the Node.js of the system and refuse to start on another major version. POSIX
+targets use sh on Linux and bash on macOS, where they resolve their location through a symlink-safe
+`realdir` helper; Windows targets use `.cmd` launchers that start the server through a Node helper:
 
 ```sh
 packages/vscode-server-build/.build/vscode-server-linux-x64/bin/vscode-server --port 8080
+```
+
+```powershell
+packages\vscode-server-build\.build\vscode-server-win32-x64\bin\vscode-server.cmd --port 8080
 ```
 
 Set `VSCODE_SERVER_NODE` to run them with another Node.js binary.

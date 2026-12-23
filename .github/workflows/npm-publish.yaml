@@ -25,14 +25,124 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_NAME: '@rustty/vscode-server-worker'
-  DISTRIBUTION: packages/vscode-server-build/.build/vscode-server-linux-x64
+  PACKAGE_PREFIX: '@rustty/vscode-server-worker'
 
 jobs:
-  publish:
-    name: publish @rustty/vscode-server-worker
+  preflight:
+    name: preflight
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check the ref is the default branch
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "${REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+            echo "::error::Publishing runs only from the default branch (${DEFAULT_BRANCH}), not ${REF_NAME}."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Check the inputs and the registry
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NPM_TOKEN}" ]; then
+            echo "::error::The NPM_TOKEN secret is missing."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/preflight.cjs" <<'EOF'
+          const { execFileSync } = require('node:child_process');
+
+          const packagePrefix = process.env.PACKAGE_PREFIX;
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+          const targets = ['linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64'];
+          const packageNames = targets.map(target => `${packagePrefix}-${target}`);
+          const targetVersion = target => {
+            const build = version.indexOf('+');
+            return build === -1 ? `${version}-${target}` : `${version.slice(0, build)}-${target}${version.slice(build)}`;
+          };
+
+          const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+          const match = semver.exec(version ?? '');
+          if (!match) {
+            console.error(`::error::"${version}" is not a valid semantic version.`);
+            process.exit(1);
+          }
+          if (match[4] !== undefined && tag === 'latest') {
+            console.error(`::error::The prerelease ${version} cannot be published under the latest dist-tag.`);
+            process.exit(1);
+          }
+
+          for (const [index, packageName] of packageNames.entries()) {
+            const published = targetVersion(targets[index]);
+            let versions = [];
+            try {
+              const parsed = JSON.parse(execFileSync('npm', ['view', packageName, 'versions', '--json'], {
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'pipe'],
+              }));
+              versions = Array.isArray(parsed) ? parsed : [parsed];
+            } catch (error) {
+              const stderr = String(error.stderr ?? '');
+              if (!/\bE404\b/.test(stderr)) {
+                console.error(`::error::Could not read ${packageName} from the registry: ${stderr.trim()}`);
+                process.exit(1);
+              }
+            }
+            if (versions.includes(published)) {
+              console.error(`::error::${packageName}@${published} is already published.`);
+              process.exit(1);
+            }
+          }
+
+          console.log(`[preflight] ${packageNames.map((packageName, index) => `${packageName}@${targetVersion(targets[index])}`).join(', ')} are free, dist-tag ${tag}`);
+          EOF
+          node "$RUNNER_TEMP/preflight.cjs"
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            platform: linux
+            arch: x64
+            os: ubuntu-24.04
+          - target: darwin-x64
+            platform: darwin
+            arch: x64
+            os: macos-15-intel
+          - target: darwin-arm64
+            platform: darwin
+            arch: arm64
+            os: macos-15
+          - target: win32-x64
+            platform: win32
+            arch: x64
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 180
+    env:
+      PACKAGE_NAME: '@rustty/vscode-server-worker-${{ matrix.target }}'
+      VERSION: ${{ inputs.version }}-${{ matrix.target }}
+      DISTRIBUTION: packages/vscode-server-build/.build/vscode-server-${{ matrix.target }}
+      TARGET_PLATFORM: ${{ matrix.platform }}
+      TARGET_ARCH: ${{ matrix.arch }}
+      PROFILE: ${{ inputs.tag == 'alpha' && 'development' || 'production' }}
+      BUNDLE_MANIFEST: packages/vscode-server-build/.build/${{ inputs.tag == 'alpha' && 'out-vscode-server-web' || 'out-vscode-server-web-min' }}.json
+      WORK_DIR: .publish-work
     steps:
       - uses: actions/checkout@v5
         with:
@@ -50,59 +160,8 @@ jobs:
         with:
           node-version-file: deps/vscode/.nvmrc
 
-      - name: Check the inputs and the registry
-        env:
-          VERSION: ${{ inputs.version }}
-          TAG: ${{ inputs.tag }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${NPM_TOKEN}" ]; then
-            echo "::error::The NPM_TOKEN secret is missing."
-            exit 1
-          fi
-          cat > "$RUNNER_TEMP/preflight.cjs" <<'EOF'
-          const { execFileSync } = require('node:child_process');
-
-          const packageName = process.env.PACKAGE_NAME;
-          const version = process.env.VERSION;
-          const tag = process.env.TAG;
-
-          const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
-          const match = semver.exec(version ?? '');
-          if (!match) {
-            console.error(`::error::"${version}" is not a valid semantic version.`);
-            process.exit(1);
-          }
-          if (match[4] !== undefined && tag === 'latest') {
-            console.error(`::error::The prerelease ${version} cannot be published under the latest dist-tag.`);
-            process.exit(1);
-          }
-
-          let versions = [];
-          try {
-            const parsed = JSON.parse(execFileSync('npm', ['view', packageName, 'versions', '--json'], {
-              encoding: 'utf8',
-              stdio: ['ignore', 'pipe', 'pipe'],
-            }));
-            versions = Array.isArray(parsed) ? parsed : [parsed];
-          } catch (error) {
-            const stderr = String(error.stderr ?? '');
-            if (!/\bE404\b/.test(stderr)) {
-              console.error(`::error::Could not read ${packageName} from the registry: ${stderr.trim()}`);
-              process.exit(1);
-            }
-          }
-          if (versions.includes(version)) {
-            console.error(`::error::${packageName}@${version} is already published.`);
-            process.exit(1);
-          }
-
-          console.log(`[preflight] ${packageName}@${version} is free, dist-tag ${tag}`);
-          EOF
-          node "$RUNNER_TEMP/preflight.cjs"
-
       - name: Install the system libraries the native modules compile against
+        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxkbfile-dev libkrb5-dev
@@ -116,38 +175,27 @@ jobs:
       - name: Build the built-in extensions
         run: pnpm --filter vscode-server-build run build-extensions
 
-      - name: Resolve the build profile
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          profile=production
-          out_dir=out-vscode-server-web-min
-          if [ "$TAG" = "alpha" ]; then
-            profile=development
-            out_dir=out-vscode-server-web
-          fi
-          echo "PROFILE=$profile" >> "$GITHUB_ENV"
-          echo "BUNDLE_MANIFEST=packages/vscode-server-build/.build/$out_dir.json" >> "$GITHUB_ENV"
-
       - name: Bundle
-        run: pnpm --filter vscode-server-build run bundle --profile "$PROFILE"
+        run: pnpm --filter vscode-server-build run bundle --profile ${{ env.PROFILE }}
 
       - name: Package
-        run: pnpm --filter vscode-server-build run package --profile "$PROFILE"
+        run: pnpm --filter vscode-server-build run package --profile ${{ env.PROFILE }} --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
       - name: Write the publish manifest
-        env:
-          VERSION: ${{ inputs.version }}
+        shell: bash
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/publish-manifest.cjs" <<'EOF'
+          mkdir -p "$WORK_DIR"
+          cat > "$WORK_DIR/publish-manifest.cjs" <<'EOF'
           const fs = require('node:fs');
           const path = require('node:path');
 
           const distribution = process.env.DISTRIBUTION;
           const packageName = process.env.PACKAGE_NAME;
           const version = process.env.VERSION;
+          const platform = process.env.TARGET_PLATFORM;
+          const arch = process.env.TARGET_ARCH;
+          const launcher = platform === 'win32' ? 'bin/vscode-server.cmd' : 'bin/vscode-server';
 
           function listPackages(tree, strict) {
             const packages = [];
@@ -225,10 +273,10 @@ jobs:
 
           manifest.name = packageName;
           manifest.version = version;
-          manifest.os = ['linux'];
-          manifest.cpu = ['x64'];
+          manifest.os = [platform];
+          manifest.cpu = [arch];
           manifest.engines = { ...manifest.engines, node: '24.x' };
-          manifest.bin = { 'vscode-server': 'bin/vscode-server' };
+          manifest.bin = { 'vscode-server': launcher };
           manifest.dependencies = Object.fromEntries([...dependencies].sort(([left], [right]) => left.localeCompare(right)));
 
           fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, undefined, '\t')}\n`);
@@ -240,10 +288,10 @@ jobs:
           if (written.name !== packageName) { failures.push(`name is ${written.name}`); }
           if (written.version !== version) { failures.push(`version is ${written.version}`); }
           if (written.type !== 'module') { failures.push(`type is ${written.type}`); }
-          if (JSON.stringify(written.os) !== JSON.stringify(['linux'])) { failures.push(`os is ${JSON.stringify(written.os)}`); }
-          if (JSON.stringify(written.cpu) !== JSON.stringify(['x64'])) { failures.push(`cpu is ${JSON.stringify(written.cpu)}`); }
+          if (JSON.stringify(written.os) !== JSON.stringify([platform])) { failures.push(`os is ${JSON.stringify(written.os)}`); }
+          if (JSON.stringify(written.cpu) !== JSON.stringify([arch])) { failures.push(`cpu is ${JSON.stringify(written.cpu)}`); }
           if (written.engines?.node !== '24.x') { failures.push(`engines.node is ${written.engines?.node}`); }
-          if (written.bin?.['vscode-server'] !== 'bin/vscode-server') { failures.push(`bin is ${JSON.stringify(written.bin)}`); }
+          if (written.bin?.['vscode-server'] !== launcher) { failures.push(`bin is ${JSON.stringify(written.bin)}`); }
           for (const field of ['private', 'packageManager', 'optionalDependencies', 'peerDependencies', 'bundleDependencies']) {
             if (field in written) { failures.push(`${field} is still declared`); }
           }
@@ -272,29 +320,31 @@ jobs:
           console.log(`[manifest] ${runtime.length} runtime packages, ${shared.length} shared extension packages`);
           console.log(`[manifest] ${leftToNpm.length} nested packages left to npm: ${leftToNpm.map(({ name, version: packageVersion }) => `${name}@${packageVersion}`).sort().join(', ') || 'none'}`);
           EOF
-          node "$RUNNER_TEMP/publish-manifest.cjs"
+          node "$WORK_DIR/publish-manifest.cjs"
 
       - name: Pack the tarball
-        env:
-          VERSION: ${{ inputs.version }}
+        shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$WORK_DIR"
           printf '**/node_modules\n' > "$DISTRIBUTION/.npmignore"
-          ( cd "$DISTRIBUTION" && npm pack --pack-destination "$RUNNER_TEMP" >/dev/null )
-          tarball="$RUNNER_TEMP/$(printf '%s' "${PACKAGE_NAME#@}" | tr '/' '-')-${VERSION}.tgz"
+          npm pack "./$DISTRIBUTION" --pack-destination "$WORK_DIR" >/dev/null
+          tarball="$WORK_DIR/$(printf '%s' "${PACKAGE_NAME#@}" | tr '/' '-')-${VERSION}.tgz"
           if [ ! -f "$tarball" ]; then
             echo "::error::npm pack did not produce $tarball."
             exit 1
           fi
           export TARBALL="$tarball"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
-          cat > "$RUNNER_TEMP/verify-tarball.cjs" <<'EOF'
+          cat > "$WORK_DIR/verify-tarball.cjs" <<'EOF'
           const { execFileSync } = require('node:child_process');
           const fs = require('node:fs');
           const path = require('node:path');
 
           const tarball = process.env.TARBALL;
           const distribution = process.env.DISTRIBUTION;
+          const platform = process.env.TARGET_PLATFORM;
+          const launcher = platform === 'win32' ? 'bin/vscode-server.cmd' : 'bin/vscode-server';
 
           const entries = execFileSync('tar', ['-tzf', tarball], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
             .split('\n').filter(Boolean);
@@ -310,17 +360,17 @@ jobs:
             failures.push(`the tarball holds a dependency tree: ${withNodeModules.slice(0, 5).join(', ')}`);
           }
 
-          const required = ['out/server-main.js', 'bin/vscode-server', 'product.json', 'package.json'];
+          const required = ['out/server-main.js', launcher, 'product.json', 'package.json'];
           for (const relative of required) {
             if (!fileSet.has(relative)) { failures.push(`missing ${relative}`); }
           }
           if (!files.some(file => file.startsWith('resources/'))) { failures.push('missing resources'); }
 
-          const launcher = listing.find(line => line.endsWith(' package/bin/vscode-server'));
-          if (!launcher) {
-            failures.push('the tarball does not list bin/vscode-server');
-          } else if (!/^-[rwx-]*x/.test(launcher)) {
-            failures.push(`bin/vscode-server is not executable: ${launcher.split(/\s+/)[0]}`);
+          const launcherLine = listing.find(line => line.endsWith(` package/${launcher}`));
+          if (!launcherLine) {
+            failures.push(`the tarball does not list ${launcher}`);
+          } else if (platform !== 'win32' && !/^-[rwx-]*x/.test(launcherLine)) {
+            failures.push(`${launcher} is not executable: ${launcherLine.split(/\s+/)[0]}`);
           }
 
           const extensions = fs.readdirSync(path.join(distribution, 'extensions'), { withFileTypes: true })
@@ -375,21 +425,24 @@ jobs:
 
           console.log(`[pack] ${files.length} files, ${extensions.length} built-in extensions, no dependency tree`);
           EOF
-          node "$RUNNER_TEMP/verify-tarball.cjs"
+          node "$WORK_DIR/verify-tarball.cjs"
 
       - name: Install the tarball
+        shell: bash
         run: |
           set -euo pipefail
-          consumer="$RUNNER_TEMP/consumer"
+          consumer="$WORK_DIR/consumer"
           rm -rf "$consumer"
           mkdir -p "$consumer"
-          ( cd "$consumer" && npm init -y >/dev/null && npm install "$TARBALL" --no-audit --no-fund )
+          tarball_name=$(basename "$TARBALL")
+          ( cd "$consumer" && npm init -y >/dev/null && npm install "../$tarball_name" --no-audit --no-fund )
           echo "CONSUMER=$consumer" >> "$GITHUB_ENV"
 
       - name: Verify the installed dependencies
+        shell: bash
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/verify-install.cjs" <<'EOF'
+          cat > "$WORK_DIR/verify-install.cjs" <<'EOF'
           const fs = require('node:fs');
           const path = require('node:path');
 
@@ -448,12 +501,13 @@ jobs:
 
           console.log(`[install] ${Object.keys(manifest.dependencies ?? {}).length} declared dependencies installed at their declared versions`);
           EOF
-          node "$RUNNER_TEMP/verify-install.cjs"
+          node "$WORK_DIR/verify-install.cjs"
 
       - name: Verify the bundle externals resolve
+        shell: bash
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/verify-externals.cjs" <<'EOF'
+          cat > "$WORK_DIR/verify-externals.cjs" <<'EOF'
           const { builtinModules } = require('node:module');
           const fs = require('node:fs');
           const path = require('node:path');
@@ -541,26 +595,28 @@ jobs:
 
           console.log(`[externals] ${checked.size} external packages resolve from the installed tree`);
           EOF
-          node "$RUNNER_TEMP/verify-externals.cjs"
+          node "$WORK_DIR/verify-externals.cjs"
 
       - name: Smoke test the installed server
+        if: matrix.platform != 'win32'
         shell: bash
         run: |
           set -euo pipefail
-          smoke="$RUNNER_TEMP/smoke"
+          smoke="$WORK_DIR/smoke"
+          rm -rf "$smoke"
           mkdir -p "$smoke"
           server="$CONSUMER/node_modules/${PACKAGE_NAME}/bin/vscode-server"
 
-          # The launcher runs the server as a child of its own shell, so the whole process group
-          # has to go or a stale server keeps answering on the port.
-          setsid "$server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
+          "$server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
           running=$!
-          trap 'kill -- -"$running" 2>/dev/null || kill "$running" 2>/dev/null || true' EXIT
+          trap 'kill "$running" 2>/dev/null || true' EXIT
 
-          for _ in $(seq 1 90); do
+          attempt=0
+          while [ "$attempt" -lt 90 ]; do
             if curl -fs -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
               break
             fi
+            attempt=$((attempt + 1))
             sleep 1
           done
           if ! curl -fsS -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
@@ -576,6 +632,87 @@ jobs:
             exit 1
           fi
 
+      - name: Smoke test the installed server
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = (Resolve-Path $env:WORK_DIR).Path
+          $smoke = Join-Path $work 'smoke'
+          Remove-Item -Recurse -Force $smoke -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $smoke | Out-Null
+
+          $consumer = (Resolve-Path $env:CONSUMER).Path
+          $packagePath = $env:PACKAGE_NAME -replace '/', '\'
+          $installed = Join-Path $consumer (Join-Path 'node_modules' $packagePath)
+          $server = Join-Path $installed 'bin\vscode-server.cmd'
+          if (-not (Test-Path $server)) { throw "The installed package does not hold $server." }
+
+          $stdout = Join-Path $smoke 'server.out.log'
+          $stderr = Join-Path $smoke 'server.err.log'
+          $command = "`"`"$server`" --host 127.0.0.1 --port 8080 --without-connection-token`""
+          $process = Start-Process -FilePath $env:ComSpec -ArgumentList '/d', '/s', '/c', $command -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -WindowStyle Hidden
+          $failure = $null
+          try {
+            $workbench = $null
+            for ($attempt = 0; $attempt -lt 90; $attempt++) {
+              try {
+                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 5
+                if ($response.StatusCode -eq 200) { $workbench = $response.Content; break }
+              } catch {}
+              Start-Sleep -Seconds 1
+            }
+            if (-not $workbench) {
+              $failure = 'The installed server did not serve the workbench document.'
+            } else {
+              $match = [regex]::Match($workbench, 'src="([^"]*workbench\.js)"')
+              if (-not $match.Success) {
+                $failure = 'The workbench document does not reference a loadable workbench bundle.'
+              } else {
+                try {
+                  Invoke-WebRequest -Uri ("http://127.0.0.1:8080" + $match.Groups[1].Value) -UseBasicParsing -TimeoutSec 30 | Out-Null
+                } catch {
+                  $failure = 'The workbench document does not reference a loadable workbench bundle.'
+                }
+              }
+            }
+          } finally {
+            if ($process -and -not $process.HasExited) {
+              & taskkill /PID $process.Id /T /F *> $null
+              $process.WaitForExit(5000) | Out-Null
+            }
+          }
+          if ($failure) {
+            Write-Host "::error::$failure"
+            if (Test-Path $stdout) { Get-Content $stdout }
+            if (Test-Path $stderr) { Get-Content $stderr }
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarball-${{ matrix.target }}
+          path: .publish-work/rustty-vscode-server-worker-${{ matrix.target }}-${{ inputs.version }}-${{ matrix.target }}.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tarball-*
+          path: ${{ runner.temp }}/tarballs
+          merge-multiple: true
+
       - name: Publish
         env:
           VERSION: ${{ inputs.version }}
@@ -583,5 +720,54 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
+          targets=(linux-x64 darwin-x64 darwin-arm64 win32-x64)
+          tarballs=()
+          versions=()
+          for target in "${targets[@]}"; do
+            package="${PACKAGE_PREFIX}-${target}"
+            version="${VERSION}-${target}"
+            tarball="$RUNNER_TEMP/tarballs/$(printf '%s' "${package#@}" | tr '/' '-')-${version}.tgz"
+            if [ ! -f "$tarball" ]; then
+              echo "::error::Missing tarball for ${package}@${version}: ${tarball}."
+              exit 1
+            fi
+            tarballs+=("$tarball")
+            versions+=("$version")
+          done
+
           printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/npmrc"
-          npm stage publish "$TARBALL" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"
+          for index in "${!targets[@]}"; do
+            target="${targets[$index]}"
+            package="${PACKAGE_PREFIX}-${target}"
+            echo "[publish] ${package}@${versions[$index]}"
+            npm stage publish "${tarballs[$index]}" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"
+          done
+
+      - name: Confirm the published packages
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/npmrc"
+          targets=(linux-x64 darwin-x64 darwin-arm64 win32-x64)
+          for target in "${targets[@]}"; do
+            package="${PACKAGE_PREFIX}-${target}"
+            version="${VERSION}-${target}"
+            published_version=""
+            resolved_tag=""
+            for attempt in $(seq 1 60); do
+              published_version=$(npm view "${package}@${version}" version --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc" 2>/dev/null || true)
+              resolved_tag=$(npm view "${package}@${TAG}" version --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc" 2>/dev/null || true)
+              if [ "$published_version" = "$version" ] && [ "$resolved_tag" = "$version" ]; then
+                break
+              fi
+              if [ "$attempt" -eq 60 ]; then
+                echo "::error::${package}@${version} is not confirmed on the registry (version='${published_version}', dist-tag ${TAG}='${resolved_tag}')."
+                exit 1
+              fi
+              sleep 5
+            done
+            echo "[confirm] ${package}@${version} is published under ${TAG}"
+          done

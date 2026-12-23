@@ -2,46 +2,50 @@
 
 ## Purpose
 
-Defines how the packaged server distribution becomes the published npm package `@rustty/vscode-server-worker`: the publish manifest and its declared dependencies, the tarball and its contents, what installing the package requires, when publishing may run, the checks before and after publishing, and how the workflow authenticates.
+Defines how the packaged server distributions become the published npm packages `@rustty/vscode-server-worker-${platform}-${arch}`: the publish manifest and its declared dependencies, the tarball and its contents, what installing the package requires, when publishing may run, the checks before and after publishing, and how the workflow authenticates.
 
 ## ADDED Requirements
 
 ### Requirement: Published package identity
-The workflow SHALL publish the packaged server distribution to the npm registry as the public package `@rustty/vscode-server-worker`, at the version its dispatch input names and under the dist-tag that input names.
+The workflow SHALL publish one public package per supported target, named `@rustty/vscode-server-worker-${platform}-${arch}` for linux-x64, darwin-x64, darwin-arm64 and win32-x64, all at the version its dispatch input names and under the dist-tag that input names.
 
 #### Scenario: A new version is published
-- **WHEN** the workflow is dispatched with a version and a dist-tag, and the build and the verification succeed
-- **THEN** the registry holds `@rustty/vscode-server-worker` at that version under that dist-tag
+- **WHEN** the workflow is dispatched with a version and a dist-tag, and every target build and verification succeeds
+- **THEN** the registry holds `@rustty/vscode-server-worker-linux-x64`, `@rustty/vscode-server-worker-darwin-x64`, `@rustty/vscode-server-worker-darwin-arm64` and `@rustty/vscode-server-worker-win32-x64` at that version under that dist-tag
 
 #### Scenario: No version is given
 - **WHEN** the workflow is dispatched without a version
 - **THEN** the workflow fails and publishes nothing
 
+#### Scenario: One target fails to build
+- **WHEN** any target build or its verification fails
+- **THEN** the workflow fails and publishes no target package
+
 ### Requirement: Publish manifest identity
-The manifest in the published package SHALL name `@rustty/vscode-server-worker`, SHALL carry the dispatched version, and SHALL omit `private` and `packageManager`.
+The manifest in each published package SHALL name its platform-specific package, SHALL carry the dispatched version, and SHALL omit `private` and `packageManager`.
 
 #### Scenario: Manifest fields
-- **WHEN** the publish manifest is written
-- **THEN** its `name` is `@rustty/vscode-server-worker`, its `version` equals the dispatched version, and it declares neither `private` nor `packageManager`
+- **WHEN** a publish manifest is written for a target
+- **THEN** its `name` is `@rustty/vscode-server-worker-${platform}-${arch}`, its `version` equals the dispatched version, and it declares neither `private` nor `packageManager`
 
 #### Scenario: Installing does not switch the consumer's package manager
 - **WHEN** a consumer installs the published package
 - **THEN** the install does not change the package manager the consumer's project uses
 
 ### Requirement: Publish manifest platform and entry point
-The published manifest SHALL declare `os` as linux, `cpu` as x64, `engines.node` as Node.js 24, and a `bin` entry that runs the packaged server launcher.
+The published manifest SHALL declare `os` as the target platform, `cpu` as the target architecture, `engines.node` as Node.js 24, and a `bin` entry that runs the packaged server launcher for that platform.
 
 #### Scenario: Platform and runtime are declared
 - **WHEN** the publish manifest is inspected
-- **THEN** `os` is `linux`, `cpu` is `x64`, and `engines.node` accepts Node.js 24 and no other major version
+- **THEN** `os` matches the target platform, `cpu` matches the target architecture, and `engines.node` accepts Node.js 24 and no other major version
 
 #### Scenario: Server launcher is exposed
 - **WHEN** a consumer installs the published package
-- **THEN** the package exposes the server launcher under `bin/vscode-server` as an executable command
+- **THEN** the package exposes the server launcher as the `vscode-server` command, backed by an executable `bin/vscode-server` on POSIX targets and by `bin/vscode-server.cmd` on Windows
 
 #### Scenario: Install on another platform
-- **WHEN** the published package is installed on a platform other than linux-x64
-- **THEN** the install is refused because the package declares another platform
+- **WHEN** the published package is installed on a platform or architecture other than the one it targets
+- **THEN** the install is refused because the package declares another platform or architecture
 
 ### Requirement: Declared dependencies
 The published manifest SHALL declare one `dependencies` entry for every package the distribution holds in its top-level `node_modules` and in `extensions/node_modules`, at the exact version the distribution holds.
@@ -96,7 +100,7 @@ The published tarball SHALL contain the bundles, the built-in extensions, the la
 
 #### Scenario: Bundles, launchers and metadata are present
 - **WHEN** the tarball is inspected
-- **THEN** `package/out/server-main.js`, the launchers under `package/bin`, `package/product.json`, `package/package.json` and `package/resources` are present
+- **THEN** `package/out/server-main.js`, the launchers under `package/bin` for that platform, `package/product.json`, `package/package.json` and `package/resources` are present, and the POSIX server launcher carries its executable bit
 
 #### Scenario: Built-in extensions are present
 - **WHEN** the tarball is inspected
@@ -107,7 +111,7 @@ The published tarball SHALL contain the bundles, the built-in extensions, the la
 - **THEN** the workflow fails and publishes nothing
 
 ### Requirement: What installing the package requires
-Installing the published package SHALL need Node.js 24, access to the npm registry and a native build toolchain, and SHALL NOT need the vendored source checkout.
+Installing a published package SHALL need Node.js 24, access to the npm registry and the native build toolchain of its target platform, and SHALL NOT need the vendored source checkout.
 
 #### Scenario: Install without the vendored source
 - **WHEN** the published package is installed in a directory that cannot read the vendored source
@@ -118,14 +122,14 @@ Installing the published package SHALL need Node.js 24, access to the npm regist
 - **THEN** the dependencies that rebuild with node-gyp are compiled during that install
 
 ### Requirement: Pre-publish verification
-Before publishing, the workflow SHALL install the tarball into a throwaway project with registry access, start the installed server, and require that it serves the browser workbench document and the assets that document references.
+Before publishing, the workflow SHALL build, install and verify each target on a matching platform and architecture runner, install each tarball into a throwaway project with registry access, start the installed server, and require that it serves the browser workbench document and the assets that document references.
 
 #### Scenario: A verified package is published
-- **WHEN** the installed server serves the workbench document and the workbench bundle that document references
-- **THEN** the workflow proceeds to publish
+- **WHEN** every target's installed server serves the workbench document and the workbench bundle that document references
+- **THEN** the workflow proceeds to publish the target packages
 
 #### Scenario: Verification fails
-- **WHEN** the installed server does not serve the workbench document or its referenced bundle
+- **WHEN** any target's installed server does not serve the workbench document or its referenced bundle
 - **THEN** the workflow fails and nothing is published
 
 ### Requirement: Declared dependencies are installed
@@ -151,11 +155,11 @@ Before publishing, the workflow SHALL confirm that every external import of the 
 - **THEN** the workflow fails and publishes nothing
 
 ### Requirement: Inputs and registry are checked before the build
-The workflow SHALL validate its inputs and the registry before it starts the build, and SHALL fail without building when the version is not valid semver, when that version already exists on the registry, when a prerelease version is paired with the `latest` dist-tag, or when the npm token is absent.
+The workflow SHALL validate its inputs and the registry for every target package before it starts the build, and SHALL fail without building when the version is not valid semver, when that version already exists on the registry for any target package, when a prerelease version is paired with the `latest` dist-tag, or when the npm token is absent.
 
 #### Scenario: The version already exists
-- **WHEN** the dispatched version is already published for the package
-- **THEN** the workflow fails before it builds and reports that the version exists
+- **WHEN** the dispatched version is already published for any target package
+- **THEN** the workflow fails before it builds and reports that version exists
 
 #### Scenario: The version is not valid semver
 - **WHEN** the dispatched version is not a valid semantic version
@@ -196,7 +200,7 @@ The workflow SHALL authenticate to the registry with the repository's npm token 
 - **THEN** neither contains the token value
 
 ### Requirement: The published result is confirmed
-After publishing, the workflow SHALL confirm on the registry that the version exists and that the dist-tag resolves to it, and SHALL fail when either does not hold.
+After publishing, the workflow SHALL confirm on the registry that each target package's version exists and that its dist-tag resolves to it, and SHALL fail when either does not hold.
 
 #### Scenario: The registry confirms the release
 - **WHEN** the registry resolves the dist-tag to the published version

@@ -1,7 +1,23 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { minimatch } from 'minimatch';
 import { extensionsBuildDir } from './paths.ts';
 import { importUpstream } from './upstream.ts';
+
+/** Built-in extensions that the bundles leave out. */
+export const excludedBuiltinExtensionPatterns: readonly string[] = [
+	'git',
+	'git-base',
+	'github',
+	'github-authentication',
+	'microsoft-authentication',
+	'theme-*',
+];
+
+/** Whether a built-in extension folder name matches an exclusion pattern. */
+export function isExcludedBuiltinExtension(extensionPath: string): boolean {
+	return excludedBuiltinExtensionPatterns.some(pattern => minimatch(extensionPath, pattern));
+}
 
 export interface ScannedBuiltinExtension {
 	readonly extensionPath: string;
@@ -26,7 +42,7 @@ export async function scanBuiltinExtensions(): Promise<ScannedBuiltinExtension[]
 		throw new Error(`Missing built-in extensions in ${extensionsBuildDir}. Run "pnpm --filter vscode-server-build run build-extensions" first.`);
 	}
 	const { scanBuiltinExtensions: scan } = await extensionsModule();
-	const scanned = scan(extensionsBuildDir);
+	const scanned = scan(extensionsBuildDir).filter(extension => !isExcludedBuiltinExtension(extension.extensionPath));
 	if (scanned.length === 0) {
 		throw new Error(`No built-in extensions in ${extensionsBuildDir}. Run "pnpm --filter vscode-server-build run build-extensions" first.`);
 	}
@@ -45,7 +61,7 @@ export async function assertScannedExtensionsMatchDirectory(): Promise<void> {
 	const folders = fs.readdirSync(extensionsBuildDir, { withFileTypes: true })
 		.filter(entry => entry.isDirectory() && fs.existsSync(path.join(extensionsBuildDir, entry.name, 'package.json')))
 		.map(entry => entry.name);
-	const webFolders = folders.filter(folder => isWebExtension(JSON.parse(fs.readFileSync(path.join(extensionsBuildDir, folder, 'package.json'), 'utf8'))));
+	const webFolders = folders.filter(folder => !isExcludedBuiltinExtension(folder) && isWebExtension(JSON.parse(fs.readFileSync(path.join(extensionsBuildDir, folder, 'package.json'), 'utf8'))));
 	const scanned = (await scanBuiltinExtensions()).map(extension => extension.extensionPath);
 
 	const missing = webFolders.filter(folder => !scanned.includes(folder));
@@ -54,6 +70,7 @@ export async function assertScannedExtensionsMatchDirectory(): Promise<void> {
 		throw new Error(`The injected built-in extension list does not match ${extensionsBuildDir}:\n  not injected: ${missing.join(', ') || 'none'}\n  not in the directory: ${unexpected.join(', ') || 'none'}`);
 	}
 
-	const skipped = folders.filter(folder => !webFolders.includes(folder));
-	console.log(`[extensions] ${scanned.length} built-in extensions injected${skipped.length > 0 ? `; not web extensions: ${skipped.join(', ')}` : ''}`);
+	const excluded = folders.filter(isExcludedBuiltinExtension);
+	const skipped = folders.filter(folder => !webFolders.includes(folder) && !isExcludedBuiltinExtension(folder));
+	console.log(`[extensions] ${scanned.length} built-in extensions injected${excluded.length > 0 ? `; excluded: ${excluded.join(', ')}` : ''}${skipped.length > 0 ? `; not web extensions: ${skipped.join(', ')}` : ''}`);
 }
