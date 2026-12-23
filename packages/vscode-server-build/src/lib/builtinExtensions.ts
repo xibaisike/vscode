@@ -4,10 +4,14 @@ import { minimatch } from 'minimatch';
 import { extensionsBuildDir } from './paths.ts';
 import { importUpstream } from './upstream.ts';
 
-/** Built-in extensions that the bundles leave out. */
+/** Built-in extensions that the build leaves out of the bundles and the artifact. */
 export const excludedBuiltinExtensionPatterns: readonly string[] = [
 	'git',
 	'git-base',
+	'debug-server-ready',
+	'debug-auto-launch',
+	'merge-conflict',
+	'notebook-renderers',
 	'github',
 	'github-authentication',
 	'microsoft-authentication',

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { minimatch } from 'minimatch';
 import { buildRoot, extensionsBuildDir, remoteDir, upstreamBuildDir, vscodeRoot } from './lib/paths.ts';
+import { isExcludedBuiltinExtension } from './lib/builtinExtensions.ts';
 import { findExcludedOutputPaths } from './lib/exclusions.ts';
 import { findPackageFolder, packageNameOf } from './lib/externals.ts';
 import { readBootstrapEntryPoints } from './lib/entries.ts';
@@ -227,7 +228,7 @@ function copyBundles(bundleDir: string, destination: string, target: Target): vo
 }
 
 function copyExtensions(destination: string): void {
-	const localExtensions = readLocalExtensions();
+	const localExtensions = readLocalExtensions().filter(name => !isExcludedBuiltinExtension(name));
 	for (const name of localExtensions) {
 		const source = path.join(extensionsBuildDir, name);
 		if (!fs.existsSync(path.join(source, 'package.json'))) {
