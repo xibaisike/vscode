@@ -7,14 +7,12 @@ import { findExcludedOutputPaths } from './lib/exclusions.ts';
 import { findPackageFolder, packageNameOf } from './lib/externals.ts';
 import { readBootstrapEntryPoints } from './lib/entries.ts';
 import { readBuildIdentity } from './lib/identity.ts';
-import { renderBrowserLauncher, renderCliLauncher, renderServerLauncher } from './lib/launchers.ts';
+import { renderLaunchers } from './lib/launchers.ts';
 import { readLocalExtensions } from './lib/localExtensions.ts';
 import { assertNoGalleryOrTelemetry, assertNoMarketplaceBuiltInExtensions, buildProductConfiguration } from './lib/product.ts';
 import { parseProfile, profiles } from './lib/profiles.ts';
+import { assertTargetMatchesHost, formatTarget, parseTarget, type Target } from './lib/target.ts';
 import { importUpstream } from './lib/upstream.ts';
-
-const supportedPlatform = 'linux';
-const supportedArch = 'x64';
 
 const packageJsonMarker = /"?BUILD_INSERT_PACKAGE_CONFIGURATION"?\s*:\s*"BUILD_INSERT_PACKAGE_CONFIGURATION"/;
 
@@ -138,13 +136,10 @@ function argValue(name: string): string | undefined {
 	return index !== -1 && index + 1 < process.argv.length ? process.argv[index + 1] : undefined;
 }
 
-function readTarget(): { platform: string; arch: string } {
-	const platform = argValue('--platform') ?? process.platform;
-	const arch = argValue('--arch') ?? process.arch;
-	if (platform !== supportedPlatform || arch !== supportedArch) {
-		throw new Error(`Unsupported target ${platform}-${arch}: this build packages ${supportedPlatform}-${supportedArch} only.`);
-	}
-	return { platform, arch };
+function readTarget(): Target {
+	const target = parseTarget(argValue('--platform'), argValue('--arch'));
+	assertTargetMatchesHost(target);
+	return target;
 }
 
 type Visitor = (filePath: string, relativePath: string) => void;
@@ -183,7 +178,9 @@ function walk(folder: string, visit: Visitor, prefix = '', ancestors: ReadonlySe
 function copyFile(source: string, destination: string): void {
 	fs.mkdirSync(path.dirname(destination), { recursive: true });
 	fs.copyFileSync(source, destination);
-	fs.chmodSync(destination, fs.statSync(source).mode & 0o777);
+	if (process.platform !== 'win32') {
+		fs.chmodSync(destination, fs.statSync(source).mode & 0o777);
+	}
 }
 
 function isSourceMap(relativePath: string): boolean {
@@ -216,15 +213,15 @@ function stripSourceMappingURL(filePath: string): void {
 	}
 }
 
-function copyBundles(bundleDir: string, destination: string): void {
+function copyBundles(bundleDir: string, destination: string, target: Target): void {
 	walk(bundleDir, (filePath, relativePath) => {
 		if (isSourceMap(relativePath)) {
 			return;
 		}
-		const target = path.join(destination, 'out', relativePath);
-		copyFile(filePath, target);
-		if (relativePath.endsWith('.sh')) {
-			fs.chmodSync(target, 0o755);
+		const destinationPath = path.join(destination, 'out', relativePath);
+		copyFile(filePath, destinationPath);
+		if (target.platform !== 'win32' && relativePath.endsWith('.sh')) {
+			fs.chmodSync(destinationPath, 0o755);
 		}
 	});
 }
@@ -259,7 +256,7 @@ async function copyDependencies(destination: string, platform: string, arch: str
 	const { getProductionDependencies } = await importUpstream<{ getProductionDependencies(folder: string): ProductionDependency[] }>('lib/dependencies.ts');
 	const { getRipgrepExcludeFilter } = await importUpstream<{ getRipgrepExcludeFilter(platform: string, arch: string): string[] }>('lib/copilot.ts');
 
-	const moduleIgnore = [path.join(upstreamBuildDir, '.moduleignore'), path.join(upstreamBuildDir, `.moduleignore.${process.platform}`)]
+	const moduleIgnore = [path.join(upstreamBuildDir, '.moduleignore'), path.join(upstreamBuildDir, `.moduleignore.${platform}`)]
 		.filter(rulePath => fs.existsSync(rulePath))
 		.map(createModuleIgnoreFilter);
 	const platformFilters = [getRipgrepExcludeFilter(platform, arch)].map(createGlobFilter);
@@ -303,28 +300,24 @@ async function copyDependencies(destination: string, platform: string, arch: str
 	return { keeps };
 }
 
-function writeLaunchers(destination: string, product: Record<string, unknown>, version: string, commit: string): string[] {
-	const applicationName = product['applicationName'] as string;
-	const serverApplicationName = product['serverApplicationName'] as string;
-	const options = { applicationName, version, commit };
+function writeLaunchers(destination: string, target: Target, product: Record<string, unknown>, version: string, commit: string): string[] {
+	const launchers = renderLaunchers(target, {
+		applicationName: product['applicationName'] as string,
+		serverApplicationName: product['serverApplicationName'] as string,
+		version,
+		commit,
+	});
 
-	const launchers: [string, string][] = [
-		[path.join('bin', serverApplicationName), renderServerLauncher()],
-		[path.join('bin', 'remote-cli', applicationName), renderCliLauncher(options)],
-		[path.join('bin', 'helpers', 'browser.sh'), renderBrowserLauncher(options)],
-	];
-
-	const checkRequirements = path.join(vscodeRoot, 'resources', 'server', 'bin', 'helpers', 'check-requirements-linux.sh');
-	launchers.push([path.join('bin', 'helpers', 'check-requirements.sh'), fs.readFileSync(checkRequirements, 'utf8')]);
-
-	for (const [relativePath, contents] of launchers) {
-		const target = path.join(destination, relativePath);
-		fs.mkdirSync(path.dirname(target), { recursive: true });
-		fs.writeFileSync(target, contents);
-		fs.chmodSync(target, 0o755);
+	for (const launcher of launchers) {
+		const launcherPath = path.join(destination, launcher.relativePath);
+		fs.mkdirSync(path.dirname(launcherPath), { recursive: true });
+		fs.writeFileSync(launcherPath, launcher.contents);
+		if (launcher.executable) {
+			fs.chmodSync(launcherPath, 0o755);
+		}
 	}
 
-	return launchers.map(([relativePath]) => relativePath);
+	return launchers.map(launcher => launcher.relativePath);
 }
 
 function inlinePackageMetadata(destination: string, entries: readonly string[], packageJson: string): void {
@@ -368,7 +361,7 @@ function assertExternalsResolve(destination: string, externals: Record<string, s
 	}
 }
 
-function assertArtifactIsComplete(destination: string, launchers: readonly string[], product: Record<string, unknown>, nls: boolean): void {
+function assertArtifactIsComplete(destination: string, target: Target, launchers: readonly string[], product: Record<string, unknown>, nls: boolean): void {
 	const required = [
 		'out/server-main.js',
 		'out/server-cli.js',
@@ -399,7 +392,7 @@ function assertArtifactIsComplete(destination: string, launchers: readonly strin
 
 	for (const relativePath of launchers) {
 		const launcher = path.join(destination, relativePath);
-		if ((fs.statSync(launcher).mode & 0o111) === 0) {
+		if (target.platform !== 'win32' && (fs.statSync(launcher).mode & 0o111) === 0) {
 			throw new Error(`Launcher ${relativePath} is not executable.`);
 		}
 		if (fs.readFileSync(launcher, 'utf8').includes('@@')) {
@@ -421,7 +414,8 @@ function assertArtifactIsComplete(destination: string, launchers: readonly strin
 }
 
 async function main(): Promise<void> {
-	const { platform, arch } = readTarget();
+	const target = readTarget();
+	const { platform, arch } = target;
 	const profileName = parseProfile();
 	const profile = profiles[profileName];
 	const bundleDir = path.join(buildRoot, profile.outDir);
@@ -431,7 +425,7 @@ async function main(): Promise<void> {
 	}
 	const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as BundleManifest;
 
-	const destination = path.resolve(argValue('--out') ?? path.join(buildRoot, `vscode-server-${platform}-${arch}`));
+	const destination = path.resolve(argValue('--out') ?? path.join(buildRoot, `vscode-server-${formatTarget(target)}`));
 	await fs.promises.rm(destination, { recursive: true, force: true });
 	fs.mkdirSync(destination, { recursive: true });
 
@@ -439,7 +433,7 @@ async function main(): Promise<void> {
 	const product = buildProductConfiguration(identity);
 	const { computeNLSMetadataHash } = await importUpstream<{ computeNLSMetadataHash(nlsMetadataPath: string, commit: string | undefined): string }>('lib/nlsMetadata.ts');
 
-	copyBundles(bundleDir, destination);
+	copyBundles(bundleDir, destination, target);
 	copyExtensions(destination);
 	const { keeps } = await copyDependencies(destination, platform, arch, manifest.externals);
 
@@ -467,11 +461,11 @@ async function main(): Promise<void> {
 		copyFile(path.join(vscodeRoot, 'resources', 'server', resource), path.join(destination, 'resources', 'server', resource));
 	}
 
-	const launchers = writeLaunchers(destination, product, identity.version, identity.commit);
+	const launchers = writeLaunchers(destination, target, product, identity.version, identity.commit);
 	inlinePackageMetadata(destination, await readBootstrapEntryPoints(), packageJson);
 
 	assertExternalsResolve(destination, manifest.externals, keeps);
-	assertArtifactIsComplete(destination, launchers, product, profile.nls);
+	assertArtifactIsComplete(destination, target, launchers, product, profile.nls);
 	assertNoAgentContent(destination, manifest.externals);
 
 	console.log(`[package] ${destination}`);

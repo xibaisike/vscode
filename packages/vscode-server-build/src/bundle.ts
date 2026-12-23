@@ -112,7 +112,7 @@ async function main(): Promise<void> {
 		const entryPath = path.join(sourceDir, `${entry}.ts`);
 		const bundlesCss = cssBundleEntryPoints.has(entry);
 		const plugins: esbuild.Plugin[] = [
-			exclusionsPlugin(),
+			exclusionsPlugin(platform),
 			...(platform === 'node' ? [inlineMinimistPlugin()] : []),
 			externalsPlugin(),
 			...(bundlesCss ? [] : [cssExternalPlugin()]),

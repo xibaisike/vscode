@@ -56,6 +56,16 @@ export function isExcludedEntry(entry: string): boolean {
 	return isExcludedSource(`${entry}.ts`);
 }
 
+/** Whether a module belongs to the browser layer, whose top level reads `window` and `document`. */
+function isBrowserSource(relativePath: string): boolean {
+	return /(^|\/)browser\//.test(relativePath);
+}
+
+/** Whether a module of the kept surface cannot enter a bundle that Node runs. */
+function isUnloadableInNode(modulePath: string): boolean {
+	return isBrowserSource(modulePath) && !isExcludedSource(modulePath);
+}
+
 function toSourceRelative(importerFolder: string, specifier: string): string | undefined {
 	const absolute = path.resolve(importerFolder, specifier);
 	const relative = path.relative(sourceDir, absolute);
@@ -586,7 +596,7 @@ function registrationHelpers(needsExtensions: boolean, needsCustomers: boolean):
 	return helpers;
 }
 
-function renderStub(modulePath: string): string {
+function renderStub(modulePath: string, node: boolean): string {
 	const facts = moduleFacts(modulePath);
 	const plan = planStubs().get(modulePath);
 	const exportedNames = new Set(plan?.exported ?? []);
@@ -597,6 +607,7 @@ function renderStub(modulePath: string): string {
 	const imports: string[] = [];
 	const declarations: string[] = [];
 	const exports: string[] = [];
+	const blocked = new Set<string>();
 	let needsInstantiation = false;
 	let needsExtensions = false;
 	let needsCustomers = false;
@@ -607,8 +618,14 @@ function renderStub(modulePath: string): string {
 			needsInstantiation = true;
 			declarations.push(`const ${name} = createDecorator(${JSON.stringify(binding.id)});`);
 		} else if (binding.kind === 'import') {
-			const clause = binding.imported === name ? name : `${binding.imported} as ${name}`;
-			imports.push(`import { ${clause} } from ${JSON.stringify(binding.specifier)};`);
+			const target = resolveImport(modulePath, binding.specifier);
+			if (node && target !== undefined && isUnloadableInNode(target)) {
+				blocked.add(name);
+				declarations.push(`const ${name} = inert;`);
+			} else {
+				const clause = binding.imported === name ? name : `${binding.imported} as ${name}`;
+				imports.push(`import { ${clause} } from ${JSON.stringify(binding.specifier)};`);
+			}
 		} else if (undefinedCallExports.get(modulePath)?.has(name)) {
 			declarations.push(`const ${name} = function () { return undefined; };`);
 		} else {
@@ -622,12 +639,16 @@ function renderStub(modulePath: string): string {
 	const registrations: string[] = [];
 	for (const token of facts.tokens) {
 		const declaration = resolveDeclaration(modulePath, token);
-		if (declaration && !keptRegistrations().has(`${declaration.module}:${declaration.name}`)) {
+		if (declaration && !keptRegistrations().has(`${declaration.module}:${declaration.name}`) && !blocked.has(token) && !(node && isUnloadableInNode(declaration.module))) {
 			needsExtensions = true;
 			registrations.push(`registerInert(${token});`);
 		}
 	}
 	for (const customer of facts.namedCustomers) {
+		const declaration = resolveDeclaration(modulePath, customer.namespace);
+		if (blocked.has(customer.namespace) || (declaration && node && isUnloadableInNode(declaration.module))) {
+			continue;
+		}
 		needsCustomers = true;
 		registrations.push(`registerCustomer(${customer.namespace}.${customer.member});`);
 	}
@@ -671,10 +692,16 @@ const registrationsNamespace = 'vscode-server-excluded-registrations';
 /** The specifier a bundle injects to pick up the registrations that no stub inside it carries. */
 export const registrationsEntry = 'vscode-server-excluded-registrations';
 
-function renderRegistrations(): string {
+function renderRegistrations(node: boolean): string {
 	planStubs();
 	const registrations = cachedRegistrations;
-	if (!registrations || (registrations.tokens.length === 0 && registrations.customers.length === 0)) {
+	if (!registrations) {
+		return 'export {};\n';
+	}
+
+	const tokens = registrations.tokens.filter(registration => !(node && isUnloadableInNode(registration.module)));
+	const customers = registrations.customers.filter(registration => !(node && isUnloadableInNode(registration.module)));
+	if (tokens.length === 0 && customers.length === 0) {
 		return 'export {};\n';
 	}
 
@@ -692,10 +719,10 @@ function renderRegistrations(): string {
 		return local;
 	};
 
-	for (const token of registrations.tokens) {
+	for (const token of tokens) {
 		lines.push(`registerInert(${bind(token)});`);
 	}
-	for (const customer of registrations.customers) {
+	for (const customer of customers) {
 		lines.push(`registerCustomer(${bind(customer)}.${customer.member});`);
 	}
 
@@ -777,14 +804,16 @@ export function reachesServiceRegistry(entry: string): boolean {
 /**
  * Keeps the excluded surface out of every bundle: an excluded module resolves to a module that
  * carries no code of the excluded surface, but binds the service identifiers and extension host
- * customers the excluded module declared, and registers inert implementations for them.
+ * customers the excluded module declared, and registers inert implementations for them. A bundle
+ * that Node runs never imports a module of the browser layer to carry such a binding.
  */
-export function exclusionsPlugin(): esbuild.Plugin {
+export function exclusionsPlugin(platform: 'neutral' | 'node' = 'neutral'): esbuild.Plugin {
+	const node = platform === 'node';
 	return {
 		name: 'vscode-server-exclusions',
 		setup(build) {
 			build.onResolve({ filter: new RegExp(`^${registrationsEntry}$`) }, () => ({ path: 'registrations', namespace: registrationsNamespace }));
-			build.onLoad({ filter: /.*/, namespace: registrationsNamespace }, () => ({ contents: renderRegistrations(), loader: 'ts', resolveDir: sourceDir }));
+			build.onLoad({ filter: /.*/, namespace: registrationsNamespace }, () => ({ contents: renderRegistrations(node), loader: 'ts', resolveDir: sourceDir }));
 
 			build.onResolve({ filter: /^\./ }, args => {
 				if (args.kind === 'entry-point') {
@@ -811,7 +840,7 @@ export function exclusionsPlugin(): esbuild.Plugin {
 				if ((extension !== '.ts' && extension !== '.js') || !fs.existsSync(absolute)) {
 					return { contents: '', loader: 'empty', resolveDir };
 				}
-				return { contents: renderStub(args.path), loader: 'ts', resolveDir };
+				return { contents: renderStub(args.path, node), loader: 'ts', resolveDir };
 			});
 		},
 	};

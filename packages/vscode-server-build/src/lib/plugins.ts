@@ -18,7 +18,33 @@ export interface ContentPatch {
  * must not contain `localize` calls: this plugin loads the file before the localization plugin
  * does, and a file it returns is not localized.
  */
-export const contentPatches: readonly ContentPatch[] = [];
+export const contentPatches: readonly ContentPatch[] = [
+	{
+		file: 'src/server-main.ts',
+		find: "if (parsedArgs['agent-host-ca'] !== undefined) {",
+		replace: "if (!import.meta.main) {\n\t// Imported as a loader: the caller drives loadCodeWithNls().\n} else if (parsedArgs['agent-host-ca'] !== undefined) {",
+	},
+	{
+		file: 'src/server-main.ts',
+		find: 'function hasStdinWithoutTty(): boolean {',
+		replace: `export async function loadCodeWithNls() {
+	const nlsMetadataPath = import.meta.dirname;
+	const nlsConfiguration = await resolveNLSConfiguration({ userLocale: 'en', osLocale: 'en', commit: product.commit, nlsMetadataHash: product.nlsMetadataHash, userDataPath: '', nlsMetadataPath });
+	if (!fs.existsSync(path.join(nlsMetadataPath, 'nls.messages.json'))) {
+		// Bundles without NLS metadata keep their inline English messages and must not read one.
+		(nlsConfiguration as { defaultMessagesFile: string }).defaultMessagesFile = '';
+	}
+	return loadCode(nlsConfiguration);
+}
+
+function hasStdinWithoutTty(): boolean {`,
+	},
+	{
+		file: 'src/vs/server/node/remoteLanguagePacks.ts',
+		find: '\t\t\tdefaultMessagesFile,',
+		replace: "\t\t\t// Bundles without NLS metadata keep their inline English messages and must not read one.\n\t\t\tdefaultMessagesFile: '',",
+	},
+];
 
 export interface ContentPluginOptions {
 	/** The body of the product configuration object literal. */

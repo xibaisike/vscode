@@ -35,7 +35,7 @@ None. The project has no existing specs.
 ## Open Questions
 
 - **Node runtime**: run on a system node 24?
-- **Platform matrix**: linux-x64 only first
+- **Platform matrix**: linux-x64, darwin-x64, darwin-arm64 and win32-x64, packaged on the target host
 - **`product.json`**: our own name, ignore gallery and telemetry settings
 - **Externals list**: derived from `remote/package.json` plus packages shipping wasm or binaries, with everything else bundled?
 - **Minify and sourcemaps**: separate development and production profiles like upstream's `-min` variants
