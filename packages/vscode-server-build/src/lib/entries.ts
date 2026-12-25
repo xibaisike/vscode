@@ -16,20 +16,9 @@ export const serverEntryPoints = [
 ];
 
 export const workerEntryPoints = [
-	'vs/editor/common/services/editorWebWorkerMain',
 	'vs/workbench/api/worker/extensionHostWorkerMain',
-	'vs/workbench/contrib/notebook/common/services/notebookWebWorkerMain',
-	'vs/workbench/services/languageDetection/browser/languageDetectionWebWorkerMain',
-	'vs/workbench/services/search/worker/localFileSearchMain',
 	'vs/workbench/contrib/output/common/outputLinkComputerMain',
 	'vs/workbench/contrib/mediaPreview/browser/imageEncoderWorkerMain',
-	'vs/workbench/services/textMate/browser/backgroundTokenization/worker/textMateTokenizationWorker.workerMain',
-];
-
-export const keyboardMapEntryPoints = [
-	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.linux',
-	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.darwin',
-	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.win',
 ];
 
 export const workbenchEntryPoint = 'vs/code/browser/workbench/workbench';
@@ -37,8 +26,6 @@ export const workbenchEntryPoint = 'vs/code/browser/workbench/workbench';
 export const entryPoints = [
 	...serverEntryPoints,
 	...workerEntryPoints,
-	workbenchEntryPoint,
-	...keyboardMapEntryPoints,
 ];
 
 /** Entry points whose stylesheets are bundled next to the script, like upstream does. */

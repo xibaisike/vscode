@@ -367,7 +367,6 @@ function assertArtifactIsComplete(destination: string, target: Target, launchers
 		'out/server-main.js',
 		'out/server-cli.js',
 		'out/bootstrap-fork.js',
-		'out/vs/code/browser/workbench/workbench.js',
 		'package.json',
 		'product.json',
 		'resources/server/favicon.ico',

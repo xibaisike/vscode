@@ -136,7 +136,7 @@ jobs:
     timeout-minutes: 180
     env:
       PACKAGE_NAME: '@rustty/vscode-server-worker-${{ matrix.target }}'
-      VERSION: ${{ inputs.version }}-${{ matrix.target }}
+      VERSION: ${{ inputs.version }}
       DISTRIBUTION: packages/vscode-server-build/.build/vscode-server-${{ matrix.target }}
       TARGET_PLATFORM: ${{ matrix.platform }}
       TARGET_ARCH: ${{ matrix.arch }}
@@ -692,7 +692,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tarball-${{ matrix.target }}
-          path: .publish-work/rustty-vscode-server-worker-${{ matrix.target }}-${{ inputs.version }}-${{ matrix.target }}.tgz
+          path: .publish-work/rustty-vscode-server-worker-${{ matrix.target }}-${{ inputs.version }}.tgz
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

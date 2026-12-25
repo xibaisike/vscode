@@ -202,7 +202,7 @@ async function main(): Promise<void> {
 		console.log(`[bundle] Syntax check passed for ${nlsEdits.size} localized bundles`);
 	}
 
-	await copyResources(sourceDir, outDir, 'server-web', minify);
+	// await copyResources(sourceDir, outDir, 'server-web', minify);
 	await compileStandaloneFiles(sourceDir, outDir, 'server-web', minify);
 	pruneExcludedOutput(outDir);
 	await optimizeSvgFiles(outDir, minify);
