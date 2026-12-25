@@ -22,9 +22,9 @@ export const excludedPrefixes: readonly string[] = [
 export const excludedModules: readonly string[] = [
 	'vs/code/browser/workbench/workbench.ts',
 	'vs/editor/common/services/editorWebWorkerMain.ts',
-	'vs/workbench/contrib/notebook/common/services/notebookWebWorkerMain',
-	'vs/workbench/services/languageDetection/browser/languageDetectionWebWorkerMain',
-	'vs/workbench/services/search/worker/localFileSearchMain',
+	'vs/workbench/contrib/notebook/common/services/notebookWebWorkerMain.ts',
+	'vs/workbench/services/languageDetection/browser/languageDetectionWebWorkerMain.ts',
+	'vs/workbench/services/search/worker/localFileSearchMain.ts',
 	'vs/workbench/services/textMate/browser/backgroundTokenization/worker/textMateTokenizationWorker.workerMain.ts',
 	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.linux.ts',
 	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.darwin.ts',
