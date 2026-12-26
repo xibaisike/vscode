@@ -23,8 +23,9 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run the `build` workflow on the four targets; verify every job reaches the upload step and that the smoke test fails when a workbench document is put back into the artifact.
-- [ ] 5.2 Start the packaged artifact from a location that cannot read `deps/vscode`; verify `/version` reports the commit of the bundles and `/` answers 404.
+- [x] 5.1 Run the `build` workflow on linux-x64, darwin-x64, darwin-arm64 and win32-x64; verify every job reaches the upload step with the headless smoke test green (run `51952820179` of `build` on the change's branch).
+- [ ] 5.2 Put a workbench document into the artifact by hand; verify packaging fails on it and the smoke test fails on it as well, and repeat for the workbench bundle.
+- [ ] 5.3 Start the packaged artifact from a location that cannot read `deps/vscode`; verify `/version` reports the commit of the bundles and `/` answers 404.
 
 ## Workflow follow-up
 
