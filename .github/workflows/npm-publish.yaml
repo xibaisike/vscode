@@ -605,29 +605,40 @@ jobs:
           smoke="$WORK_DIR/smoke"
           rm -rf "$smoke"
           mkdir -p "$smoke"
-          server="$CONSUMER/node_modules/${PACKAGE_NAME}/bin/vscode-server"
+          installed="$CONSUMER/node_modules/${PACKAGE_NAME}"
+          server="$installed/bin/vscode-server"
+
+          # The server serves a web UI only when the installed package holds the workbench document,
+          # so this product ships neither the document nor the bundle it references.
+          for relative in out/vs/code/browser/workbench/workbench.html out/vs/code/browser/workbench/workbench.js; do
+            if [ -e "$installed/$relative" ]; then
+              echo "::error::The installed package holds the browser workbench at $relative."
+              exit 1
+            fi
+          done
 
           "$server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
           running=$!
           trap 'kill "$running" 2>/dev/null || true' EXIT
 
           attempt=0
+          commit=""
           while [ "$attempt" -lt 90 ]; do
-            if curl -fs -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
+            if commit=$(curl -fsS http://127.0.0.1:8080/version); then
               break
             fi
             attempt=$((attempt + 1))
             sleep 1
           done
-          if ! curl -fsS -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
-            echo "::error::The installed server did not serve the workbench document."
+          if ! printf '%s' "$commit" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error::The installed server did not report the commit of its bundles at /version."
             cat "$smoke/server.log" >&2
             exit 1
           fi
 
-          asset=$(grep -oE 'src="[^"]*workbench\.js"' "$smoke/workbench.html" | head -n 1 | cut -d'"' -f2 || true)
-          if [ -z "$asset" ] || ! curl -fsS -o /dev/null "http://127.0.0.1:8080$asset"; then
-            echo "::error::The workbench document does not reference a loadable workbench bundle."
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)
+          if [ "$status" != "404" ]; then
+            echo "::error::The installed server answered / with $status instead of 404, so it serves a workbench document."
             cat "$smoke/server.log" >&2
             exit 1
           fi
@@ -648,32 +659,34 @@ jobs:
           $server = Join-Path $installed 'bin\vscode-server.cmd'
           if (-not (Test-Path $server)) { throw "The installed package does not hold $server." }
 
+          # The server serves a web UI only when the installed package holds the workbench document,
+          # so this product ships neither the document nor the bundle it references.
+          foreach ($relative in 'out\vs\code\browser\workbench\workbench.html', 'out\vs\code\browser\workbench\workbench.js') {
+            if (Test-Path (Join-Path $installed $relative)) {
+              throw "The installed package holds the browser workbench at $relative."
+            }
+          }
+
           $stdout = Join-Path $smoke 'server.out.log'
           $stderr = Join-Path $smoke 'server.err.log'
           $command = "`"`"$server`" --host 127.0.0.1 --port 8080 --without-connection-token`""
           $process = Start-Process -FilePath $env:ComSpec -ArgumentList '/d', '/s', '/c', $command -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -WindowStyle Hidden
           $failure = $null
           try {
-            $workbench = $null
+            $commit = $null
             for ($attempt = 0; $attempt -lt 90; $attempt++) {
               try {
-                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 5
-                if ($response.StatusCode -eq 200) { $workbench = $response.Content; break }
+                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/version' -UseBasicParsing -SkipHttpErrorCheck -TimeoutSec 5
+                if ($response.StatusCode -eq 200) { $commit = $response.Content; break }
               } catch {}
               Start-Sleep -Seconds 1
             }
-            if (-not $workbench) {
-              $failure = 'The installed server did not serve the workbench document.'
+            if ($commit -notmatch '^[0-9a-f]{40}$') {
+              $failure = 'The installed server did not report the commit of its bundles at /version.'
             } else {
-              $match = [regex]::Match($workbench, 'src="([^"]*workbench\.js)"')
-              if (-not $match.Success) {
-                $failure = 'The workbench document does not reference a loadable workbench bundle.'
-              } else {
-                try {
-                  Invoke-WebRequest -Uri ("http://127.0.0.1:8080" + $match.Groups[1].Value) -UseBasicParsing -TimeoutSec 30 | Out-Null
-                } catch {
-                  $failure = 'The workbench document does not reference a loadable workbench bundle.'
-                }
+              $root = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -SkipHttpErrorCheck -TimeoutSec 5
+              if ($root.StatusCode -ne 404) {
+                $failure = "The installed server answered / with $($root.StatusCode) instead of 404, so it serves a workbench document."
               }
             }
           } finally {

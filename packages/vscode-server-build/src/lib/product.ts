@@ -59,7 +59,7 @@ export function buildProductConfiguration(identity: BuildIdentity): Record<strin
 	for (const key of marketplaceBuiltInExtensionKeys) {
 		delete product[key];
 	}
-	// The server-and-web build serves the workbench itself and has no web endpoint.
+	// The bundles serve no browser client, so the product declares no web endpoint either.
 	delete product['webEndpointUrlTemplate'];
 
 	const configuration = { ...product, version: identity.version, commit: identity.commit, date: identity.date };

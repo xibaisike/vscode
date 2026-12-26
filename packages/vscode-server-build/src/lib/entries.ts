@@ -21,6 +21,7 @@ export const workerEntryPoints = [
 	'vs/workbench/contrib/mediaPreview/browser/imageEncoderWorkerMain',
 ];
 
+/** The browser workbench entry, which this product does not ship; `src/lib/exclusions.ts` names it. */
 export const workbenchEntryPoint = 'vs/code/browser/workbench/workbench';
 
 export const entryPoints = [
@@ -28,8 +29,11 @@ export const entryPoints = [
 	...workerEntryPoints,
 ];
 
-/** Entry points whose stylesheets are bundled next to the script, like upstream does. */
-export const cssBundleEntryPoints = new Set([workbenchEntryPoint]);
+/**
+ * Entry points whose stylesheets are bundled next to the script, like upstream does. Empty, because
+ * the browser workbench was the only such entry and this product ships no browser client.
+ */
+export const cssBundleEntryPoints = new Set<string>();
 
 const upstreamBundleIndex = path.join(upstreamBuildDir, 'next', 'index.ts');
 

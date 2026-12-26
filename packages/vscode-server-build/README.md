@@ -1,7 +1,8 @@
 # vscode-server-build
 
 Builds a self-contained VS Code server for linux-x64, darwin-x64, darwin-arm64 and win32-x64
-from the vendored VS Code sources in `deps/vscode`, and serves the browser workbench from it.
+from the vendored VS Code sources in `deps/vscode`. The artifact is the server alone: it holds no
+browser workbench.
 
 ## Prerequisites
 
@@ -85,6 +86,20 @@ packages\vscode-server-build\.build\vscode-server-win32-x64\bin\vscode-server.cm
 ```
 
 Set `VSCODE_SERVER_NODE` to run them with another Node.js binary.
+
+## Server without the browser workbench
+
+The artifact is a server, not a web client. The bundle step copies the vendored server resource set
+rather than the server-and-web one, so the terminal shell integration scripts stay in the output
+while the workbench document, the webview preload scripts and the browser media do not, and the entry
+set holds the server processes and the worker entries without the browser workbench, the browser web
+workers it loads or the keyboard layouts.
+
+A server serves a web UI only when it finds `out/vs/code/browser/workbench/workbench.html`, so the
+artifact answers `/` with 404 and exposes its HTTP API only: `/version` reports the commit of the
+bundles and the extension host endpoints answer over the websocket connection. Started with `--host`
+and `--port`, it therefore prints no web UI address. `package` fails when the artifact holds the
+workbench document or its bundle, so the prune cannot silently regress.
 
 ## Excluded agent and sessions surface
 

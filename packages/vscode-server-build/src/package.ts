@@ -362,6 +362,17 @@ function assertExternalsResolve(destination: string, externals: Record<string, s
 	}
 }
 
+/** The server serves a web UI exactly when it finds the workbench document, so this product ships neither. */
+function assertNoBrowserWorkbench(destination: string): void {
+	const present = [
+		'out/vs/code/browser/workbench/workbench.html',
+		'out/vs/code/browser/workbench/workbench.js',
+	].filter(relativePath => fs.existsSync(path.join(destination, relativePath)));
+	if (present.length > 0) {
+		throw new Error(`The artifact holds the browser workbench:\n  ${present.join('\n  ')}`);
+	}
+}
+
 function assertArtifactIsComplete(destination: string, target: Target, launchers: readonly string[], product: Record<string, unknown>, nls: boolean): void {
 	const required = [
 		'out/server-main.js',
@@ -379,6 +390,8 @@ function assertArtifactIsComplete(destination: string, target: Target, launchers
 	if (missing.length > 0) {
 		throw new Error(`The artifact is missing:\n  ${missing.join('\n  ')}`);
 	}
+
+	assertNoBrowserWorkbench(destination);
 
 	const symlinks: string[] = [];
 	walk(destination, (filePath, relativePath) => {
