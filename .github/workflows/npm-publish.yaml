@@ -737,9 +737,9 @@ jobs:
           tarballs=()
           versions=()
           for target in "${targets[@]}"; do
-            package="${PACKAGE_PREFIX}-${target}"
-            version="${VERSION}-${target}"
-            tarball="$RUNNER_TEMP/tarballs/$(printf '%s' "${package#@}" | tr '/' '-')-${version}.tgz"
+            package="${PACKAGE_PREFIX}"
+            version="${VERSION}"
+            tarball="$RUNNER_TEMP/tarballs/tarball-${target}.tgz"
             if [ ! -f "$tarball" ]; then
               echo "::error::Missing tarball for ${package}@${version}: ${tarball}."
               exit 1
@@ -767,7 +767,7 @@ jobs:
           targets=(linux-x64 darwin-x64 darwin-arm64 win32-x64)
           for target in "${targets[@]}"; do
             package="${PACKAGE_PREFIX}-${target}"
-            version="${VERSION}-${target}"
+            version="${VERSION}"
             published_version=""
             resolved_tag=""
             for attempt in $(seq 1 60); do
