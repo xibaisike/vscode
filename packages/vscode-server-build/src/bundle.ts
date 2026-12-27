@@ -202,8 +202,10 @@ async function main(): Promise<void> {
 		console.log(`[bundle] Syntax check passed for ${nlsEdits.size} localized bundles`);
 	}
 
-	// await copyResources(sourceDir, outDir, 'server-web', minify);
-	await compileStandaloneFiles(sourceDir, outDir, 'server-web', minify);
+	// The server resource set, not the server-and-web one: it holds the scripts a running server
+	// loads and no workbench document, webview preload script, query or browser media.
+	await copyResources(sourceDir, outDir, 'server', minify);
+	await compileStandaloneFiles(sourceDir, outDir, 'server', minify);
 	pruneExcludedOutput(outDir);
 	await optimizeSvgFiles(outDir, minify);
 
