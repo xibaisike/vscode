@@ -736,10 +736,13 @@ jobs:
           targets=(linux-x64 darwin-x64 darwin-arm64 win32-x64)
           tarballs=()
           versions=()
+          # The build job packs the tarball as `<scope>-<target>-<version>.tgz`, where `<scope>`
+          # is `PACKAGE_PREFIX` with the leading `@` stripped and its `/` replaced by `-`.
+          prefix="$(printf '%s' "${PACKAGE_PREFIX#@}" | tr '/' '-')"
           for target in "${targets[@]}"; do
-            package="${PACKAGE_PREFIX}"
+            package="${PACKAGE_PREFIX}-${target}"
             version="${VERSION}"
-            tarball="$RUNNER_TEMP/tarballs/tarball-${target}.tgz"
+            tarball="$RUNNER_TEMP/tarballs/${prefix}-${target}-${version}.tgz"
             if [ ! -f "$tarball" ]; then
               echo "::error::Missing tarball for ${package}@${version}: ${tarball}."
               exit 1
