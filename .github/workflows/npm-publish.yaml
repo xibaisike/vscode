@@ -756,7 +756,7 @@ jobs:
             target="${targets[$index]}"
             package="${PACKAGE_PREFIX}-${target}"
             echo "[publish] ${package}@${versions[$index]}"
-            npm publish "${tarballs[$index]}" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"
+            npm stage publish "${tarballs[$index]}" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"
           done
 
       - name: Confirm the published packages
