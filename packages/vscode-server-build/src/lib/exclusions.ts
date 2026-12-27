@@ -18,8 +18,17 @@ export const excludedPrefixes: readonly string[] = [
 	'vs/workbench/contrib/aiToolUsage/',
 ];
 
-/** Single modules that never enter a bundle: the chat and agent host parts of the extension API and of the server. */
+/** Single modules that never enter a bundle: the chat and agent host parts of the extension API and of the server, and the entry points this product does not ship. */
 export const excludedModules: readonly string[] = [
+	'vs/code/browser/workbench/workbench.ts',
+	'vs/editor/common/services/editorWebWorkerMain.ts',
+	'vs/workbench/contrib/notebook/common/services/notebookWebWorkerMain.ts',
+	'vs/workbench/services/languageDetection/browser/languageDetectionWebWorkerMain.ts',
+	'vs/workbench/services/search/worker/localFileSearchMain.ts',
+	'vs/workbench/services/textMate/browser/backgroundTokenization/worker/textMateTokenizationWorker.workerMain.ts',
+	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.linux.ts',
+	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.darwin.ts',
+	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.win.ts',
 	'vs/workbench/api/browser/mainThreadBrowserTunnelProxy.ts',
 	'vs/workbench/api/browser/mainThreadChatAgents2.ts',
 	'vs/workbench/api/browser/mainThreadChatCodeMapper.ts',

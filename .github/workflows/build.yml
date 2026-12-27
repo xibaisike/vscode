@@ -91,30 +91,42 @@ jobs:
         run: |
           set -euo pipefail
           smoke="$RUNNER_TEMP/smoke"
+          rm -rf "$smoke"
           mkdir -p "$smoke"
           tar -xzf "$RUNNER_TEMP/vscode-server-${{ matrix.target }}.tar.gz" -C "$smoke"
+          distribution="$smoke/vscode-server-${{ matrix.target }}"
 
-          "$smoke/vscode-server-${{ matrix.target }}/bin/vscode-server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
+          # The server serves a web UI only when the artifact holds the workbench document, so this
+          # product ships neither the document nor the bundle it references.
+          for relative in out/vs/code/browser/workbench/workbench.html out/vs/code/browser/workbench/workbench.js; do
+            if [ -e "$distribution/$relative" ]; then
+              echo "The artifact holds the browser workbench at $relative." >&2
+              exit 1
+            fi
+          done
+
+          "$distribution/bin/vscode-server" --host 127.0.0.1 --port 8080 --without-connection-token > "$smoke/server.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
 
           attempt=0
+          commit=""
           while [ "$attempt" -lt 90 ]; do
-            if curl -fs -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
+            if commit=$(curl -fsS http://127.0.0.1:8080/version); then
               break
             fi
             attempt=$((attempt + 1))
             sleep 1
           done
-          if ! curl -fsS -o "$smoke/workbench.html" http://127.0.0.1:8080/; then
-            echo "The server did not serve the workbench document." >&2
+          if ! printf '%s' "$commit" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "The server did not report the commit of its bundles at /version." >&2
             cat "$smoke/server.log" >&2
             exit 1
           fi
 
-          asset=$(grep -oE 'src="[^"]*workbench\.js"' "$smoke/workbench.html" | head -n 1 | cut -d'"' -f2 || true)
-          if [ -z "$asset" ] || ! curl -fsS -o /dev/null "http://127.0.0.1:8080$asset"; then
-            echo "The workbench document does not reference a loadable workbench bundle." >&2
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)
+          if [ "$status" != "404" ]; then
+            echo "The server answered / with $status instead of 404, so it serves a workbench document." >&2
             cat "$smoke/server.log" >&2
             exit 1
           fi
@@ -130,7 +142,16 @@ jobs:
           New-Item -ItemType Directory -Path $smoke | Out-Null
           Expand-Archive -Path $archive -DestinationPath $smoke -Force
 
-          $server = Join-Path $smoke 'vscode-server-win32-x64\bin\vscode-server.cmd'
+          # The server serves a web UI only when the artifact holds the workbench document, so this
+          # product ships neither the document nor the bundle it references.
+          $distribution = Join-Path $smoke 'vscode-server-win32-x64'
+          foreach ($relative in 'out\vs\code\browser\workbench\workbench.html', 'out\vs\code\browser\workbench\workbench.js') {
+            if (Test-Path (Join-Path $distribution $relative)) {
+              throw "The artifact holds the browser workbench at $relative."
+            }
+          }
+
+          $server = Join-Path $distribution 'bin\vscode-server.cmd'
           if (-not (Test-Path $server)) {
             $found = Get-ChildItem -Path $smoke -Recurse -Filter 'vscode-server.cmd' | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
             if (-not $found) { throw 'The archive does not hold bin/vscode-server.cmd.' }
@@ -143,26 +164,20 @@ jobs:
           $process = Start-Process -FilePath $env:ComSpec -ArgumentList '/d', '/s', '/c', $command -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -WindowStyle Hidden
           $failure = $null
           try {
-            $workbench = $null
+            $commit = $null
             for ($attempt = 0; $attempt -lt 90; $attempt++) {
               try {
-                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 5
-                if ($response.StatusCode -eq 200) { $workbench = $response.Content; break }
+                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/version' -UseBasicParsing -SkipHttpErrorCheck -TimeoutSec 5
+                if ($response.StatusCode -eq 200) { $commit = $response.Content; break }
               } catch {}
               Start-Sleep -Seconds 1
             }
-            if (-not $workbench) {
-              $failure = 'The server did not serve the workbench document.'
+            if ($commit -notmatch '^[0-9a-f]{40}$') {
+              $failure = 'The server did not report the commit of its bundles at /version.'
             } else {
-              $match = [regex]::Match($workbench, 'src="([^"]*workbench\.js)"')
-              if (-not $match.Success) {
-                $failure = 'The workbench document does not reference a loadable workbench bundle.'
-              } else {
-                try {
-                  Invoke-WebRequest -Uri ("http://127.0.0.1:8080" + $match.Groups[1].Value) -UseBasicParsing -TimeoutSec 30 | Out-Null
-                } catch {
-                  $failure = 'The workbench document does not reference a loadable workbench bundle.'
-                }
+              $root = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -SkipHttpErrorCheck -TimeoutSec 5
+              if ($root.StatusCode -ne 404) {
+                $failure = "The server answered / with $($root.StatusCode) instead of 404, so it serves a workbench document."
               }
             }
           } finally {
