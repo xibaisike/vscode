@@ -759,7 +759,7 @@ jobs:
             npm stage publish "${tarballs[$index]}" --access public --tag "$TAG" --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc"
           done
 
-      - name: Confirm the published packages
+      - name: Confirm the staged packages
         env:
           VERSION: ${{ inputs.version }}
           TAG: ${{ inputs.tag }}
@@ -767,23 +767,73 @@ jobs:
         run: |
           set -euo pipefail
           printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/npmrc"
+          # `npm stage publish` only stages each package; it goes live once a maintainer approves
+          # it with 2FA. Confirm against the staged list (`npm stage list --json` yields entries
+          # with packageName, version, tag and status) instead of the live registry, where a
+          # staged version is not visible yet.
+          cat > "$RUNNER_TEMP/confirm-staged.cjs" <<'EOF'
+          const fs = require('node:fs');
+          const [packageName, version, tag] = process.argv.slice(2);
+          let items;
+          try {
+            items = JSON.parse(fs.readFileSync(0, 'utf8'));
+          } catch {
+            process.exit(0);
+          }
+          if (!Array.isArray(items)) {
+            items = [items];
+          }
+          const item = items.find(candidate =>
+            candidate.packageName === packageName && candidate.version === version && candidate.tag === tag,
+          );
+          if (item) {
+            console.log(`${item.id ?? ''}\t${item.status ?? ''}`);
+          }
+          EOF
           targets=(linux-x64 darwin-x64 darwin-arm64 win32-x64)
           for target in "${targets[@]}"; do
             package="${PACKAGE_PREFIX}-${target}"
             version="${VERSION}"
-            published_version=""
-            resolved_tag=""
+            stage_id=""
+            stage_status=""
+            confirmed=""
             for attempt in $(seq 1 60); do
-              published_version=$(npm view "${package}@${version}" version --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc" 2>/dev/null || true)
-              resolved_tag=$(npm view "${package}@${TAG}" version --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc" 2>/dev/null || true)
-              if [ "$published_version" = "$version" ] && [ "$resolved_tag" = "$version" ]; then
-                break
+              staged_json=$(npm stage list "$package" --json --registry https://registry.npmjs.org --userconfig "$RUNNER_TEMP/npmrc" 2>"$RUNNER_TEMP/stage-list.err" || true)
+              if grep -qE '\bE401\b|\bE403\b' "$RUNNER_TEMP/stage-list.err"; then
+                echo "::error::Listing the staged packages was refused for ${package}: $(tr '\n' ' ' < "$RUNNER_TEMP/stage-list.err")."
+                exit 1
+              fi
+              match=""
+              if [ -n "$staged_json" ]; then
+                match=$(printf '%s' "$staged_json" | node "$RUNNER_TEMP/confirm-staged.cjs" "$package" "$version" "$TAG" || true)
+              fi
+              if [ -n "$match" ]; then
+                stage_id="${match%%$'\t'*}"
+                stage_status="${match##*$'\t'}"
+                case "$(printf '%s' "$stage_status" | tr '[:upper:]' '[:lower:]')" in
+                  *fail*|*reject*|*error*)
+                    echo "::error::${package}@${version} was staged under ${TAG} but is '${stage_status}' (stage ${stage_id})."
+                    exit 1
+                    ;;
+                esac
+                # A still-validating stage cannot be approved yet; every other status is shown
+                # to the maintainer for approval.
+                if [ "$stage_status" != "validating" ]; then
+                  confirmed=1
+                  break
+                fi
               fi
               if [ "$attempt" -eq 60 ]; then
-                echo "::error::${package}@${version} is not confirmed on the registry (version='${published_version}', dist-tag ${TAG}='${resolved_tag}')."
+                if [ -n "$stage_status" ]; then
+                  echo "::error::${package}@${version} is staged under ${TAG} (stage ${stage_id}) but is still '${stage_status}' after ~5 minutes."
+                elif [ -s "$RUNNER_TEMP/stage-list.err" ]; then
+                  echo "::error::${package}@${version} is not confirmed in the staged packages under ${TAG}: $(tr '\n' ' ' < "$RUNNER_TEMP/stage-list.err")."
+                else
+                  echo "::error::${package}@${version} is not confirmed in the staged packages under ${TAG}."
+                fi
                 exit 1
               fi
               sleep 5
             done
-            echo "[confirm] ${package}@${version} is published under ${TAG}"
+            echo "[confirm] ${package}@${version} is staged under ${TAG} (stage ${stage_id}, status ${stage_status}); awaiting maintainer approval"
           done
